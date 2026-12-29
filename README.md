@@ -11,8 +11,7 @@ are used here only to say which hardware works.
 
 > **Not yet tried on real hardware.** The packets follow public protocol notes,
 > and the Pulsefire Dart encoders are checked against captured USB traffic, but
-> so far everything has run against simulated devices only. It has been built
-> and run on Linux; Windows and macOS are untested.
+> so far everything has run against simulated devices only. macOS is untested.
 
 ## What it does
 
@@ -50,6 +49,20 @@ Demo profiles are kept apart from real ones.
 
 ## Install
 
+### Windows
+
+Download the `.msi` from the [latest release](https://github.com/maozdemir/halyard/releases/latest)
+and open it. It adds Halyard to the Start menu and the `halyard` command to
+PATH; a newer installer replaces the old version and keeps your profiles.
+
+The installer isn't code-signed, so Windows SmartScreen may warn about an
+unknown publisher.
+
+Close NGENUITY before starting Halyard: two programs driving one device will
+fight over it.
+
+### From source
+
 You need a current stable Rust toolchain.
 
 ```bash
@@ -67,10 +80,6 @@ devices and plug them back in:
 ```bash
 halyard udev-rules | sudo tee /etc/udev/rules.d/70-halyard.rules && sudo udevadm control --reload
 ```
-
-### Windows
-
-Close NGENUITY first: two programs driving one device will fight over it.
 
 ## Command line
 
@@ -109,6 +118,21 @@ knowledge came from. Run the tests with:
 ```bash
 cargo test --workspace
 ```
+
+## Releases
+
+Every push to `main` that changes more than documentation is tested, built and
+published as a GitHub release with a Windows installer. Commit messages since
+the last release set the version:
+
+| Commit message | Version |
+| --- | --- |
+| `feat: …` | 0.1.0 → 0.2.0 |
+| `feat!: …`, or a `BREAKING CHANGE:` line | 1.2.0 → 2.0.0 (0.1.0 → 0.2.0 before 1.0) |
+| anything else | 0.1.0 → 0.1.1 |
+
+To jump ahead, raise `version` in `Cargo.toml`. Pull requests and `ci/…`
+branches build the installer without releasing it.
 
 ## Licence
 

@@ -1,0 +1,115 @@
+# Tests every change and builds the Windows installer. On main it then publishes
+# a release; the version comes from packaging/next-version.sh.
+name: Release
+
+on:
+  push:
+    branches: [main, "ci/**"]
+    paths-ignore: ["**.md", "docs/**"]
+  pull_request:
+    paths-ignore: ["**.md", "docs/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One at a time, so two pushes can't claim the same version.
+concurrency:
+  group: release-${{ github.ref }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # tags and history decide the version
+      - id: version
+        run: |
+          version=$(packaging/next-version.sh)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Version $version" >> "$GITHUB_STEP_SUMMARY"
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace --locked
+
+  windows:
+    needs: test
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      VERSION: ${{ needs.test.outputs.version }}
+      # No separate Visual C++ runtime to install.
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+      - name: Set version
+        shell: bash
+        run: |
+          sed -i "s/^version = \".*\"/version = \"$VERSION\"/" Cargo.toml
+          cargo update --workspace
+      - run: cargo test --release --workspace --locked
+      - run: cargo build --release --workspace --locked
+      - name: Build installer
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          & "$env:WIX\bin\candle.exe" -nologo -arch x64 "-dVersion=$env:VERSION" -dBin=target/release `
+            -out halyard.wixobj packaging/windows/halyard.wxs
+          & "$env:WIX\bin\light.exe" -nologo -ext WixUIExtension -spdb `
+            -out "halyard-$env:VERSION-x64.msi" halyard.wixobj
+      - name: Install it, run it, remove it
+        shell: pwsh
+        run: |
+          $msi = Resolve-Path "halyard-$env:VERSION-x64.msi"
+          $dir = "$env:ProgramFiles\Halyard"
+          function Invoke-Msi($action) {
+            $p = Start-Process msiexec -Wait -PassThru -ArgumentList $action, "`"$msi`"", "/qn", "/l*v", "msi.log"
+            if ($p.ExitCode) { Get-Content msi.log -Tail 60; throw "msiexec $action failed: $($p.ExitCode)" }
+          }
+          Invoke-Msi "/i"
+          $got = & "$dir\halyard.exe" --version
+          if ($got -ne "halyard $env:VERSION") { throw "installed version is '$got'" }
+          & "$dir\halyard.exe" --demo list
+          if ($LASTEXITCODE) { throw "halyard list failed" }
+          $icon = "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Halyard.lnk"
+          if (-not (Test-Path $icon)) { throw "no Start menu entry" }
+          $path = [Environment]::GetEnvironmentVariable("PATH", "Machine")
+          if ($path -notlike "*\Halyard\*") { throw "not on PATH" }
+          Invoke-Msi "/x"
+          if (Test-Path $dir) { throw "files left behind after uninstalling" }
+          $path = [Environment]::GetEnvironmentVariable("PATH", "Machine")
+          if ($path -like "*\Halyard\*") { throw "PATH entry left behind after uninstalling" }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-installer
+          path: halyard-*-x64.msi
+          if-no-files-found: error
+
+  publish:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: [test, windows]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: v${{ needs.test.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-installer
+      - run: |
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" halyard-*-x64.msi --clobber
+          else
+            gh release create "$TAG" halyard-*-x64.msi --target "$GITHUB_SHA" --title "Halyard ${TAG#v}" --generate-notes
+          fi

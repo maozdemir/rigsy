@@ -40,6 +40,20 @@ const USAGE: &str = "Usage: halyard-gui [--demo] [--config DIR]
   --config DIR  Keep profiles and settings in DIR";
 
 fn main() -> anyhow::Result<()> {
+    let result = run();
+    // Started from the Start menu there is no console to show the reason in.
+    #[cfg(windows)]
+    if let Err(e) = &result {
+        rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Error)
+            .set_title("Halyard can't start")
+            .set_description(e.to_string())
+            .show();
+    }
+    result
+}
+
+fn run() -> anyhow::Result<()> {
     let (mut demo, mut config) = (false, None);
     let mut args = std::env::args_os().skip(1);
     while let Some(a) = args.next() {

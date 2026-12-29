@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Needs Version (x.y.z) and Bin (folder with the built programs). Paths are
+     relative to the repository root. See .github/workflows/release.yml. -->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <!-- UpgradeCode ties releases together: changing it would leave old versions
+       installed beside new ones. -->
+  <Product Id="*" Name="Halyard" Language="1033" Version="$(var.Version)"
+           Manufacturer="Halyard contributors" UpgradeCode="5B0B9C5E-6C1B-4B43-9E0D-2E6B8B7D1F34">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perMachine"
+             Description="Unofficial control app for HyperX devices" />
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Halyard is already installed." />
+    <Media Id="1" Cabinet="halyard.cab" EmbedCab="yes" />
+
+    <Icon Id="Halyard.ico" SourceFile="packaging/windows/halyard.ico" />
+    <Property Id="ARPPRODUCTICON" Value="Halyard.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/maozdemir/halyard" />
+    <Property Id="WIXUI_INSTALLDIR" Value="INSTALLDIR" />
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramFiles64Folder">
+        <Directory Id="INSTALLDIR" Name="Halyard">
+          <Component Id="App" Guid="0F6E9C0A-3B52-4C35-8F0B-6E1D0B2C7A11" Win64="yes">
+            <File Id="AppExe" Source="$(var.Bin)/halyard-gui.exe" KeyPath="yes">
+              <Shortcut Id="StartMenu" Directory="ProgramMenuFolder" Name="Halyard"
+                        Description="Unofficial control app for HyperX devices"
+                        WorkingDirectory="INSTALLDIR" Icon="Halyard.ico" Advertise="yes" />
+            </File>
+          </Component>
+          <Component Id="Cli" Guid="7C2E4C4D-93A1-4E0B-9C57-1A7F5D3E8B22" Win64="yes">
+            <File Id="CliExe" Source="$(var.Bin)/halyard.exe" KeyPath="yes" />
+            <Environment Id="Path" Name="PATH" Value="[INSTALLDIR]" Action="set" Part="last"
+                         Permanent="no" System="yes" />
+          </Component>
+          <Component Id="Notices" Guid="A4D1B7F2-5E86-4F19-B0C3-9D2A6C4E7F33" Win64="yes">
+            <File Id="Licence" Name="LICENSE.txt" Source="LICENSE" KeyPath="yes" />
+            <File Id="FontLicence" Name="FONT-LICENSE.txt" Source="crates/halyard-gui/assets/fonts/OFL.txt" />
+          </Component>
+        </Directory>
+      </Directory>
+      <Directory Id="ProgramMenuFolder" />
+    </Directory>
+
+    <Feature Id="Main" Title="Halyard" Level="1">
+      <ComponentRef Id="App" />
+      <ComponentRef Id="Cli" />
+      <ComponentRef Id="Notices" />
+    </Feature>
+
+    <UIRef Id="WixUI_InstallDir" />
+    <WixVariable Id="WixUILicenseRtf" Value="packaging/windows/license.rtf" />
+  </Product>
+</Wix>
