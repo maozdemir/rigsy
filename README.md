@@ -36,7 +36,8 @@ What works depends on the model:
 | Cloud Flight | Battery |
 | QuadCast S, DuoCast, Pulsefire Mat RGB, Fury Ultra | Lighting |
 
-`halyard models` prints the same list. There is no keyboard remapping, headset
+`halyard models` prints the same list. There is no keyboard remapping, switch for
+7.1 surround, headset
 equaliser or firmware updating.
 
 ## Try it without hardware
