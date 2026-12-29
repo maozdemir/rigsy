@@ -14,7 +14,10 @@ use thiserror::Error;
 
 use crate::{
     effects::Lighting,
-    protocol::dart::{Binding, Button, Buttons, Macro, OnboardLighting, PollRate, Stage, STAGES},
+    protocol::{
+        dart::{Binding, Button, Buttons, Macro, OnboardLighting, PollRate, Stage, STAGES},
+        headset::{Curve, GAIN_MAX},
+    },
     Rgb,
 };
 
@@ -62,6 +65,9 @@ pub struct HeadsetPrefs {
     pub auto_off: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub voice_prompts: Option<bool>,
+    /// Decibels per band, 32 Hz to 16 kHz.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub equalizer: Option<Curve>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -119,6 +125,12 @@ impl Profile {
                             }
                         }
                     }
+                }
+            }
+            if let Some(c) = d.headset.as_ref().and_then(|h| h.equalizer) {
+                // Written so that NaN fails too.
+                if !c.iter().all(|g| g.abs() <= GAIN_MAX) {
+                    return Err(format!("{id}: equaliser bands go from -{GAIN_MAX} to +{GAIN_MAX} dB."));
                 }
             }
             if let Some(p) = &d.pointer {
@@ -320,7 +332,7 @@ mod tests {
                 onboard: Some(OnboardLighting::default()),
                 pointer: Some(Pointer::default()),
                 buttons: Some(buttons),
-                headset: Some(HeadsetPrefs { auto_off: Some(20), ..Default::default() }),
+                headset: Some(HeadsetPrefs { auto_off: Some(20), equalizer: Some(crate::protocol::headset::CURVES[2].1), ..Default::default() }),
             },
         );
         p

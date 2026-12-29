@@ -13,6 +13,41 @@ pub enum Setting {
     /// Minutes of silence before the headset turns off; 0 = never.
     AutoOff(u8),
     VoicePrompts(bool),
+    /// One equaliser band, in hundredths of a decibel.
+    Band { band: u8, gain: i16 },
+}
+
+/// Equaliser gains in decibels, lowest band first.
+pub type Curve = [f32; 10];
+/// Centre of each equaliser band.
+pub const BANDS: [&str; 10] = [
+    "32 Hz", "64 Hz", "125 Hz", "250 Hz", "500 Hz", "1 kHz", "2 kHz", "4 kHz", "8 kHz", "16 kHz",
+];
+pub const GAIN_MAX: f32 = 12.0;
+pub const GAIN_STEP: f32 = 0.5;
+pub const CURVES: [(&str, Curve); 5] = [
+    ("Flat", [0.0; 10]),
+    ("More bass", [6.0, 5.0, 4.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+    ("Clear voices", [-4.0, -3.0, -1.0, 0.0, 2.0, 4.0, 4.0, 3.0, 0.0, -1.0]),
+    ("Footsteps", [-5.0, -4.0, -2.0, 0.0, 1.0, 2.0, 4.0, 5.0, 3.0, 0.0]),
+    ("Softer highs", [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0, -3.0, -5.0, -6.0]),
+];
+
+/// Name of the ready-made curve, or "Custom".
+pub fn curve_name(c: &Curve) -> &'static str {
+    CURVES.iter().find(|(_, p)| p == c).map_or("Custom", |(n, _)| n)
+}
+
+/// The settings that move the equaliser from `old` to `new`. Headsets don't
+/// report their curve, so an unknown `old` sends every band.
+pub fn curve_changes(old: Option<&Curve>, new: &Curve) -> Vec<Setting> {
+    (0..new.len())
+        .filter(|i| old.is_none_or(|o| o[*i] != new[*i]))
+        .map(|i| {
+            let gain = (new[i].clamp(-GAIN_MAX, GAIN_MAX) * 100.0).round() as i16;
+            Setting::Band { band: i as u8, gain }
+        })
+        .collect()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,19 +72,22 @@ pub struct Abilities {
     pub sidetone_volume: bool,
     pub auto_off: bool,
     pub voice_prompts: bool,
+    pub equalizer: bool,
 }
 
 pub fn abilities(p: Protocol) -> Abilities {
     match p {
         Protocol::CloudII => Abilities { sidetone: true, auto_off: true, ..Default::default() },
         Protocol::CloudIII => Abilities {
-            mute: true, sidetone: true, sidetone_volume: true, auto_off: true, voice_prompts: false,
+            mute: true, sidetone: true, sidetone_volume: true, auto_off: true, ..Default::default()
         },
         Protocol::CloudIIIS => Abilities {
-            mute: true, sidetone: true, sidetone_volume: false, auto_off: true, voice_prompts: true,
+            mute: true, sidetone: true, auto_off: true, voice_prompts: true, equalizer: true,
+            ..Default::default()
         },
         Protocol::CloudAlpha => Abilities {
             mute: true, sidetone: true, sidetone_volume: true, auto_off: true, voice_prompts: true,
+            ..Default::default()
         },
         _ => Abilities::default(),
     }
@@ -77,9 +115,10 @@ fn cloud3(cmd: u8, value: u8) -> Vec<Report> {
 
 /// `query` marks a question; without it the value is stored. The dongle can
 /// lock up when written to in bursts, hence the long pause.
-fn cloud3s(query: bool, cmd: u8, value: [u8; 2]) -> Vec<Report> {
+fn cloud3s(query: bool, cmd: u8, value: &[u8]) -> Vec<Report> {
     let mut b = vec![0u8; 64];
-    b[..8].copy_from_slice(&[0x0c, 0x02, 0x03, query as u8, 0, cmd, value[0], value[1]]);
+    b[..6].copy_from_slice(&[0x0c, 0x02, 0x03, query as u8, 0, cmd]);
+    b[6..6 + value.len()].copy_from_slice(value);
     vec![Report::output(b).settle(50)]
 }
 
@@ -98,11 +137,16 @@ pub fn set(p: Protocol, s: Setting) -> Vec<Report> {
         (Protocol::CloudIII, Setting::AutoOff(min)) => cloud3(2, min),
         (Protocol::CloudIII, Setting::MicMuted(on)) => cloud3(3, on as u8),
         (Protocol::CloudIII, Setting::SidetoneVolume(v)) => cloud3(5, v),
-        (Protocol::CloudIIIS, Setting::MicMuted(on)) => cloud3s(false, 0x01, [on as u8, 0]),
-        (Protocol::CloudIIIS, Setting::VoicePrompts(on)) => cloud3s(false, 0x0b, [on as u8, 0]),
-        (Protocol::CloudIIIS, Setting::Sidetone(on)) => cloud3s(false, 0x0d, [on as u8, 0]),
+        (Protocol::CloudIIIS, Setting::MicMuted(on)) => cloud3s(false, 0x01, &[on as u8]),
+        (Protocol::CloudIIIS, Setting::VoicePrompts(on)) => cloud3s(false, 0x0b, &[on as u8]),
+        (Protocol::CloudIIIS, Setting::Sidetone(on)) => cloud3s(false, 0x0d, &[on as u8]),
         (Protocol::CloudIIIS, Setting::AutoOff(min)) => {
-            cloud3s(false, 0x4a, (u16::from(min) * 60).to_be_bytes())
+            cloud3s(false, 0x4a, &(u16::from(min) * 60).to_be_bytes())
+        }
+        // One band per report; the headset ignores any more.
+        (Protocol::CloudIIIS, Setting::Band { band, gain }) if (band as usize) < BANDS.len() => {
+            let [hi, lo] = gain.to_be_bytes();
+            cloud3s(false, 0x5f, &[band, hi, lo])
         }
         (Protocol::CloudAlpha, Setting::Sidetone(on)) => alpha(16, on as u8),
         (Protocol::CloudAlpha, Setting::SidetoneVolume(v)) => alpha(17, v),
@@ -121,7 +165,7 @@ pub fn ask_all(p: Protocol) -> Vec<Report> {
             [130u8, 137, 138, 134, 132, 136, 133].iter().flat_map(|c| cloud3(*c, 0)).collect()
         }
         Protocol::CloudIIIS => {
-            [0x02u8, 0x06, 0x48, 0x04, 0x16, 0x4b, 0x14].iter().flat_map(|c| cloud3s(true, *c, [0, 0])).collect()
+            [0x02u8, 0x06, 0x48, 0x04, 0x16, 0x4b, 0x14].iter().flat_map(|c| cloud3s(true, *c, &[])).collect()
         }
         Protocol::CloudAlpha => {
             [3u8, 11, 12, 10, 8, 5, 6, 7, 9].iter().flat_map(|c| alpha(*c, 0)).collect()
@@ -249,6 +293,7 @@ mod tests {
             assert_eq!(a.sidetone_volume, has(Setting::SidetoneVolume(1)));
             assert_eq!(a.auto_off, has(Setting::AutoOff(1)));
             assert_eq!(a.voice_prompts, has(Setting::VoicePrompts(true)));
+            assert_eq!(a.equalizer, has(Setting::Band { band: 0, gain: 0 }));
         }
     }
 
@@ -259,6 +304,9 @@ mod tests {
         let sent = |s| set(P, s)[0].bytes[..9].to_vec();
         assert_eq!(sent(Setting::MicMuted(true)), [0x0c, 2, 3, 0, 0, 0x01, 1, 0, 0]);
         assert_eq!(sent(Setting::AutoOff(20)), [0x0c, 2, 3, 0, 0, 0x4a, 0x04, 0xb0, 0]);
+        assert_eq!(sent(Setting::Band { band: 9, gain: 600 }), [0x0c, 2, 3, 0, 0, 0x5f, 9, 0x02, 0x58]);
+        assert_eq!(sent(Setting::Band { band: 0, gain: -350 }), [0x0c, 2, 3, 0, 0, 0x5f, 0, 0xfe, 0xa2]);
+        assert!(set(P, Setting::Band { band: 10, gain: 0 }).is_empty());
         assert_eq!(ask_all(P)[1].bytes[..7], [0x0c, 2, 3, 1, 0, 0x06, 0]);
         assert_eq!(decode(P, &[0x0c, 2, 3, 1, 0, 0x06, 85, 0]), [Battery(85)]);
         assert_eq!(decode(P, &[0x0c, 2, 3, 1, 0, 0x06, 0xff, 0]), []);
@@ -267,6 +315,20 @@ mod tests {
         assert_eq!(decode(P, &[0x05, 0x02]), [MicMuted(true)]);
         for r in ask_all(P) {
             assert_eq!(Some(r.bytes[0]), P.command_report());
+        }
+    }
+
+    #[test]
+    fn only_moved_bands_are_sent() {
+        let flat = CURVES[0].1;
+        assert_eq!(curve_changes(None, &flat).len(), 10);
+        assert!(curve_changes(Some(&flat), &flat).is_empty());
+        let mut c = flat;
+        c[3] = -99.0;
+        assert_eq!(curve_changes(Some(&flat), &c), [Setting::Band { band: 3, gain: -1200 }]);
+        assert_eq!((curve_name(&flat), curve_name(&c)), ("Flat", "Custom"));
+        for (name, c) in CURVES {
+            assert!(c.iter().all(|g| g.abs() <= GAIN_MAX && g % GAIN_STEP == 0.0), "{name}");
         }
     }
 

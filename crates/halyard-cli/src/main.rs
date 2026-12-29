@@ -147,6 +147,26 @@ struct HeadsetArgs {
     auto_off: Option<u8>,
     #[arg(long)]
     voice_prompts: Option<Switch>,
+    /// A ready-made curve (flat, more-bass, clear-voices, footsteps,
+    /// softer-highs) or ten gains in dB from 32 Hz to 16 kHz, separated by commas.
+    #[arg(long, alias = "eq", value_parser = parse_curve, allow_hyphen_values = true)]
+    equaliser: Option<CurveArg>,
+}
+
+/// Wrapped, because clap would read a bare array type as a list option.
+#[derive(Clone, Copy)]
+struct CurveArg(headset::Curve);
+
+fn parse_curve(s: &str) -> Result<CurveArg, String> {
+    let named = headset::CURVES.iter().find(|(n, _)| n.to_lowercase().replace(' ', "-") == s.to_lowercase());
+    if let Some((_, c)) = named {
+        return Ok(CurveArg(*c));
+    }
+    let gains: Vec<f32> = s.split(',').filter_map(|v| v.trim().parse().ok()).collect();
+    match headset::Curve::try_from(gains) {
+        Ok(c) if s.split(',').count() == c.len() && c.iter().all(|g| g.abs() <= headset::GAIN_MAX) => Ok(CurveArg(c)),
+        _ => Err("use a curve's name, or ten numbers from -12 to 12 separated by commas".into()),
+    }
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -311,6 +331,7 @@ fn models() {
             for (has, what) in [
                 (a.mute, "mute"), (a.sidetone, "sidetone"), (a.auto_off, "auto-off"),
                 (a.voice_prompts, "voice prompts"),
+                (a.equalizer, "equaliser"),
             ] {
                 if has {
                     can.push(what.into());
@@ -429,6 +450,10 @@ fn headset_cmd(m: &Manager, a: HeadsetArgs) -> Result<()> {
     settings.extend(a.sidetone_volume.map(Setting::SidetoneVolume));
     settings.extend(a.auto_off.map(Setting::AutoOff));
     settings.extend(a.voice_prompts.map(|v| Setting::VoicePrompts(v.on())));
+    if a.equaliser.is_some() && !headset::abilities(d.model.protocol).equalizer {
+        bail!("{} has no equaliser Halyard can set", d.model.name);
+    }
+    settings.extend(a.equaliser.iter().flat_map(|c| headset::curve_changes(None, &c.0)));
     for s in &settings {
         if headset::set(d.model.protocol, *s).is_empty() {
             bail!("{} does not support {s:?}", d.model.name);

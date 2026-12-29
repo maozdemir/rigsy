@@ -75,10 +75,15 @@ that declares the command report (the first byte of each request below).
 The Cloud III S answers with `0C … cmd value` and announces changes made on the
 headset with `0D 00 00 00 kind value`.
 
+Its equaliser takes one band per message: `band hi lo`, where bands 0 to 9 are
+32 Hz to 16 kHz in octaves and `hi lo` is the gain in hundredths of a decibel,
+signed, up to 12 dB either way. The headset doesn't report its curve, so Halyard
+sends the whole curve when it takes over and again whenever the headset wakes.
+
 | Family | Request | Settings (decimal) |
 | --- | --- | --- |
 | Cloud II Wireless, Flight S | an input-report read, then `06 00 02 00 9A 00 00 68 4A 8E 0A 00 00 00 BB cmd value` | 24 auto-off, 25 sidetone |
 | Cloud III Wireless | `66 cmd value` | 1 sidetone, 2 auto-off, 3 mute, 5 sidetone volume |
-| Cloud III S Wireless | `0C 02 03 q 00 cmd value`; `q` is 1 to ask, 0 to set | 1 mute, 11 voice prompts, 13 sidetone, 74 auto-off (seconds, two bytes, high first) |
+| Cloud III S Wireless | `0C 02 03 q 00 cmd value`; `q` is 1 to ask, 0 to set | 1 mute, 11 voice prompts, 13 sidetone, 74 auto-off (seconds, two bytes, high first), 95 equaliser |
 | Cloud Alpha Wireless | `21 BB cmd value` | 16 sidetone, 17 sidetone volume, 18 auto-off, 19 voice prompts, 21 mute |
 | Cloud Flight | `21 FF 05` | none; replies with cell voltage, which Halyard converts to a percentage |

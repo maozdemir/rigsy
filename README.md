@@ -19,7 +19,8 @@ are used here only to say which hardware works.
   chosen keys.
 - **Mouse:** DPI stages, polling rate, button assignments, macros, and saving
   to the mouse's own memory.
-- **Headset:** battery, microphone mute, sidetone, auto-off, voice prompts.
+- **Headset:** battery, microphone mute, sidetone, auto-off, voice prompts,
+  equaliser.
 - **Profiles:** one file for all devices, switched by hand or when an app starts.
 - **Command line:** the same settings without a window.
 
@@ -30,7 +31,7 @@ What works depends on the model:
 | Pulsefire Dart (wired and wireless) | Lighting, DPI, polling rate, buttons, macros, on-board memory |
 | Pulsefire Haste, Surge, FPS Pro, Core, Raid | Lighting |
 | Alloy Origins, Origins Core, Origins 60, Origins 65, Elite 2 | Lighting |
-| Cloud III S Wireless | Battery, mute, sidetone, auto-off, voice prompts |
+| Cloud III S Wireless | Battery, mute, sidetone, auto-off, voice prompts, 10-band equaliser |
 | Cloud Alpha Wireless | Battery, mute, sidetone, auto-off, voice prompts |
 | Cloud III Wireless | Battery, mute, sidetone, auto-off |
 | Cloud II Wireless, Cloud Flight S | Battery, sidetone, auto-off |
@@ -38,8 +39,7 @@ What works depends on the model:
 | QuadCast S, DuoCast, Pulsefire Mat RGB, Fury Ultra | Lighting |
 
 `halyard models` prints the same list. There is no keyboard remapping, switch for
-7.1 surround, headset
-equaliser or firmware updating.
+7.1 surround or firmware updating.
 
 ## Try it without hardware
 
