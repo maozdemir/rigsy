@@ -1,19 +1,25 @@
 //! One debounced equaliser write at a time on the headset's USB worker.
 
 use std::{
+    cell::Cell,
     panic::{catch_unwind, AssertUnwindSafe},
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc, Mutex,
-    },
+    sync::{Arc, Mutex, MutexGuard, OnceLock},
     time::{Duration, Instant},
 };
+
+mod ownership;
+#[cfg(windows)]
+pub(crate) use ownership::WindowsHubLock;
+pub(crate) use ownership::{HubLock, IdleHubLock};
 
 #[cfg(test)]
 mod tests;
 
 pub const FREQUENCIES: [u16; 10] = [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
 const DEBOUNCE: Duration = Duration::from_secs(1);
+pub(crate) const HUB_WAIT: Duration = Duration::from_secs(30);
+const SHUTDOWN_BUDGET: Duration = Duration::from_millis(2500);
+pub const WAKE_MESSAGE: &str = "Turn on the headset to apply this.";
 
 pub(crate) fn validate(gains: [f32; 10]) -> Result<(), String> {
     gains
@@ -27,6 +33,7 @@ pub(crate) fn validate(gains: [f32; 10]) -> Result<(), String> {
 pub enum Status {
     Unset,
     Applying,
+    WaitingForHeadset,
     Saved,
     Failed(String),
 }
@@ -35,15 +42,15 @@ pub(crate) struct Control {
     #[cfg(windows)]
     pub(crate) usb: (u16, u16),
     pending: Arc<Mutex<Pending>>,
-    shutdown: Arc<AtomicBool>,
-    stopped: AtomicBool,
+    shutdown: Arc<OnceLock<Instant>>,
+    stopped: OnceLock<Instant>,
     scan_gate: Arc<Mutex<()>>,
 }
 
 impl Control {
     pub(crate) fn new(
         _usb: (u16, u16),
-        shutdown: Arc<AtomicBool>,
+        shutdown: Arc<OnceLock<Instant>>,
         scan_gate: Arc<Mutex<()>>,
         pending: Arc<Mutex<Pending>>,
     ) -> Self {
@@ -52,7 +59,7 @@ impl Control {
             usb: _usb,
             pending,
             shutdown,
-            stopped: AtomicBool::default(),
+            stopped: OnceLock::new(),
             scan_gate,
         }
     }
@@ -65,46 +72,89 @@ impl Control {
         self.pending.lock().unwrap().retry(Instant::now());
     }
 
-    pub(crate) fn snapshot(&self) -> (Status, Option<[f32; 10]>) {
+    pub(crate) fn snapshot(&self, ready: bool) -> (Status, Option<[f32; 10]>) {
         let state = self.pending.lock().unwrap();
-        (state.status(), state.last_saved)
+        (state.status(ready), state.last_saved)
     }
 
     pub(crate) fn stop(&self) {
-        self.stopped.store(true, Ordering::Release);
+        let _ = self.stopped.set(Instant::now());
     }
 
     pub(crate) fn cancelled(&self) -> bool {
-        self.stopped.load(Ordering::Acquire) || self.shutdown.load(Ordering::Acquire)
+        self.shutdown_deadline().is_some()
+    }
+
+    pub(crate) fn shutdown_deadline(&self) -> Option<Instant> {
+        self.stopped
+            .get()
+            .into_iter()
+            .chain(self.shutdown.get())
+            .min()
+            .map(|start| *start + SHUTDOWN_BUDGET)
+    }
+
+    pub(crate) fn try_scan_gate(&self) -> Option<MutexGuard<'_, ()>> {
+        self.scan_gate.try_lock().ok()
+    }
+
+    pub(crate) fn due(&self, now: Instant) -> bool {
+        !self.cancelled() && self.pending.lock().unwrap().due(now)
+    }
+
+    pub(crate) fn awaiting_write(&self) -> bool {
+        self.pending.lock().unwrap().awaiting_write()
+    }
+
+    pub(crate) fn wait_for_hub(&self, now: Instant) {
+        self.pending.lock().unwrap().wait_for_hub(now);
     }
 
     pub(crate) fn run_due(
         &self,
         now: Instant,
-        job: impl FnOnce([f32; 10], &dyn Fn() -> bool, &dyn Fn() -> bool) -> Result<(), String>,
+        job: impl FnOnce([f32; 10], &Job<'_>) -> Result<(), String>,
     ) -> bool {
-        if self.cancelled() || !self.pending.lock().unwrap().due(now) {
-            return false;
-        }
-        // The scanner can open HID collections to read descriptors. Keep those
-        // probes, and any other hub job, outside this worker's USB pause.
-        let Ok(_gate) = self.scan_gate.try_lock() else {
+        if self.cancelled() {
             return false;
         };
         let Some(work) = self.pending.lock().unwrap().begin(now) else {
             return false;
         };
+        let cancelled = || self.cancelled();
+        let superseded = || self.pending.lock().unwrap().revision != work.revision;
+        let context = Job::new(&cancelled, &superseded);
         let result = catch_unwind(AssertUnwindSafe(|| {
             validate(work.gains)?;
             if self.cancelled() {
                 return Err("The headset equaliser job was cancelled.".into());
             }
-            let superseded = || self.pending.lock().unwrap().revision != work.revision;
-            job(work.gains, &|| self.cancelled(), &superseded)
+            job(work.gains, &context)
         }))
         .unwrap_or_else(|_| Err("The headset equaliser job stopped unexpectedly.".into()));
-        self.pending.lock().unwrap().complete(work, result);
+        let started = context.started.get();
+        self.pending.lock().unwrap().complete(work, result, started);
         true
+    }
+}
+
+pub(crate) struct Job<'a> {
+    pub(crate) cancelled: &'a dyn Fn() -> bool,
+    pub(crate) superseded: &'a dyn Fn() -> bool,
+    started: Cell<bool>,
+}
+
+impl<'a> Job<'a> {
+    pub(crate) fn new(cancelled: &'a dyn Fn() -> bool, superseded: &'a dyn Fn() -> bool) -> Self {
+        Self {
+            cancelled,
+            superseded,
+            started: Cell::new(false),
+        }
+    }
+
+    pub(crate) fn write_started(&self) {
+        self.started.set(true);
     }
 }
 
@@ -113,6 +163,7 @@ pub(crate) struct Pending {
     desired: Option<[f32; 10]>,
     last_saved: Option<[f32; 10]>,
     since: Option<Instant>,
+    hub_wait: Option<Instant>,
     error: Option<String>,
     running: bool,
     revision: u64,
@@ -124,11 +175,16 @@ struct Work {
 }
 
 impl Pending {
+    fn awaiting_write(&self) -> bool {
+        self.desired != self.last_saved && self.since.is_some()
+    }
+
     fn set(&mut self, desired: Option<[f32; 10]>, now: Instant) {
         if desired != self.desired {
             self.desired = desired;
             self.since = desired.map(|_| now);
             self.error = None;
+            self.hub_wait = None;
             self.revision += 1;
         }
     }
@@ -140,7 +196,7 @@ impl Pending {
     }
 
     fn due(&self, now: Instant) -> bool {
-        self.desired != self.last_saved
+        self.awaiting_write()
             && self
                 .since
                 .is_some_and(|t| now.saturating_duration_since(t) >= DEBOUNCE)
@@ -152,6 +208,7 @@ impl Pending {
         }
         let gains = self.desired?;
         self.since = None;
+        self.hub_wait = None;
         self.running = true;
         Some(Work {
             gains,
@@ -159,8 +216,21 @@ impl Pending {
         })
     }
 
-    fn complete(&mut self, work: Work, result: Result<(), String>) {
+    fn wait_for_hub(&mut self, now: Instant) {
+        if self.due(now) && now.duration_since(*self.hub_wait.get_or_insert(now)) >= HUB_WAIT {
+            self.since = None;
+            self.hub_wait = None;
+            self.error = Some(
+                "Timed out waiting for another Halyard to finish with the headset hub.".into(),
+            );
+        }
+    }
+
+    fn complete(&mut self, work: Work, result: Result<(), String>, started: bool) {
         self.running = false;
+        if started && result.is_err() {
+            self.last_saved = None;
+        }
         match result {
             Ok(()) => self.last_saved = Some(work.gains),
             Err(why) if work.revision == self.revision => self.error = Some(why),
@@ -168,7 +238,7 @@ impl Pending {
         }
     }
 
-    fn status(&self) -> Status {
+    fn status(&self, ready: bool) -> Status {
         if self.desired.is_none() {
             Status::Unset
         } else if self.running {
@@ -177,6 +247,8 @@ impl Pending {
             Status::Saved
         } else if let Some(why) = &self.error {
             Status::Failed(why.clone())
+        } else if !ready {
+            Status::WaitingForHeadset
         } else {
             Status::Applying
         }

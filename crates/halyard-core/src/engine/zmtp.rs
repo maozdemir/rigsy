@@ -134,6 +134,16 @@ impl Connection {
         timeout: Duration,
         check: &mut dyn FnMut() -> io::Result<()>,
     ) -> io::Result<Vec<u8>> {
+        self.request_tracked(bytes, timeout, check, || {})
+    }
+
+    pub(super) fn request_tracked(
+        &mut self,
+        bytes: &[u8],
+        timeout: Duration,
+        check: &mut dyn FnMut() -> io::Result<()>,
+        start: impl FnOnce(),
+    ) -> io::Result<Vec<u8>> {
         if !self.usable || !matches!(self.socket, Socket::Req) {
             return Err(io::Error::new(
                 io::ErrorKind::NotConnected,
@@ -144,7 +154,7 @@ impl Connection {
         until.remaining()?;
         self.usable = false;
         self.send(MORE, &[], until)?;
-        self.send(0, bytes, until)?;
+        self.send_tracked(0, bytes, until, start)?;
         let (flags, delimiter) = self.data(until)?;
         if flags != MORE || !delimiter.is_empty() {
             return Err(invalid("Invalid sound engine reply envelope."));
@@ -275,15 +285,25 @@ impl Connection {
     }
 
     fn send(&mut self, flags: u8, bytes: &[u8], until: &mut Deadline<'_>) -> io::Result<()> {
+        self.send_tracked(flags, bytes, until, || {})
+    }
+
+    fn send_tracked(
+        &mut self,
+        flags: u8,
+        bytes: &[u8],
+        until: &mut Deadline<'_>,
+        start: impl FnOnce(),
+    ) -> io::Result<()> {
         if bytes.len() > LIMIT {
             return Err(invalid("ZMTP frame exceeds 1 MiB."));
         }
         if let Ok(len) = u8::try_from(bytes.len()) {
-            self.write(&[flags, len], until)?;
+            self.write_tracked(&[flags, len], until, start)?;
         } else {
             let mut header = [flags | LONG; 9];
             header[1..].copy_from_slice(&(bytes.len() as u64).to_be_bytes());
-            self.write(&header, until)?;
+            self.write_tracked(&header, until, start)?;
         }
         self.write(bytes, until)
     }
@@ -312,9 +332,22 @@ impl Connection {
         Ok(())
     }
 
-    fn write(&mut self, mut buf: &[u8], until: &mut Deadline<'_>) -> io::Result<()> {
+    fn write(&mut self, buf: &[u8], until: &mut Deadline<'_>) -> io::Result<()> {
+        self.write_tracked(buf, until, || {})
+    }
+
+    fn write_tracked(
+        &mut self,
+        mut buf: &[u8],
+        until: &mut Deadline<'_>,
+        start: impl FnOnce(),
+    ) -> io::Result<()> {
+        let mut start = Some(start);
         while !buf.is_empty() {
             self.stream.set_write_timeout(Some(until.remaining()?))?;
+            if let Some(start) = start.take() {
+                start();
+            }
             match self.stream.write(buf) {
                 Ok(0) => return Err(io::Error::from(io::ErrorKind::WriteZero)),
                 Ok(n) => buf = &buf[n..],

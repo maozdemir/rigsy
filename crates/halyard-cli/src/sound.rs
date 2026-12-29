@@ -55,6 +55,8 @@ pub(super) fn command(
             if let Some(d) = m.devices().into_iter().find(|d| d.id == engine::DEVICE) {
                 d.set_headset_equalizer(Some(gains));
                 wait_for_headset(&m, &d)?;
+            } else if !m.ready() {
+                bail!("Timed out waiting for another Halyard to finish with the headset hub.");
             } else {
                 say!("Connect the Cloud III S Wireless and open Halyard or use `halyard run` to apply it.");
             }
@@ -103,6 +105,7 @@ pub(super) fn wait_for_profile(m: &Manager, profile: &Profile) -> Result<()> {
 }
 
 fn wait_for_headset(m: &Manager, d: &Arc<Device>) -> Result<()> {
+    let mut waiting_for_headset = false;
     loop {
         if let Link::Blocked(why) | Link::Failed(why) = d.status().link {
             bail!("The headset equaliser could not be applied. {why}");
@@ -116,9 +119,16 @@ fn wait_for_headset(m: &Manager, d: &Arc<Device>) -> Result<()> {
                 return Ok(());
             }
             Some(Status::Failed(why)) => bail!("{why}"),
-            Some(Status::Applying) => thread::sleep(Duration::from_millis(50)),
+            Some(Status::WaitingForHeadset) => {
+                if !waiting_for_headset {
+                    say!("{}", halyard_core::headset_eq::WAKE_MESSAGE);
+                    waiting_for_headset = true;
+                }
+            }
+            Some(Status::Applying) => waiting_for_headset = false,
             _ => bail!("The headset equaliser is unavailable."),
         }
+        thread::sleep(Duration::from_millis(50));
     }
 }
 

@@ -9,7 +9,7 @@ use std::{
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, Sender},
-        Arc, Mutex, RwLock,
+        Arc, Mutex, OnceLock, RwLock,
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -140,7 +140,7 @@ impl Device {
 
     /// The pending write status and the last value accepted by the hub.
     pub fn headset_equalizer(&self) -> Option<(headset_eq::Status, Option<[f32; 10]>)> {
-        self.equalizer.as_ref().map(|eq| eq.snapshot())
+        self.equalizer.as_ref().map(|eq| eq.snapshot(self.status.read().unwrap().link == Link::Ready))
     }
 
     pub fn set_headset_equalizer(&self, gains: Option<[f32; 10]>) {
@@ -182,7 +182,8 @@ impl Device {
         let simulated = path.starts_with("sim:");
         let (status, worker) = match link {
             Ok(io) => {
-                let status = Arc::new(RwLock::new(Status::new(Link::Ready)));
+                let link = if equalizer.is_some() && !simulated { Link::Asleep } else { Link::Ready };
+                let status = Arc::new(RwLock::new(Status::new(link)));
                 let w = Worker::new(model, io, status.clone());
                 let eq = equalizer.clone();
                 (status, thread::spawn(move || w.run(rx, eq.as_deref(), simulated)))
@@ -232,7 +233,7 @@ struct Shared {
     problem: Mutex<Option<String>>,
     profile: Mutex<Profile>,
     scanned: AtomicBool,
-    shutdown: Arc<AtomicBool>,
+    shutdown: Arc<OnceLock<Instant>>,
     scan_gate: Arc<Mutex<()>>,
     equalizers: Mutex<HashMap<String, Arc<Mutex<headset_eq::Pending>>>>,
 }
@@ -252,16 +253,24 @@ impl Manager {
             let mut api = None;
             let mut known = Speaks::new();
             loop {
+                if s.shutdown.get().is_some() {
+                    return;
+                }
+                let mut interval = RESCAN_EVERY;
                 match source {
                     Source::Demo => scan_demo(&s),
-                    Source::Usb => {
-                        if let Err(e) = scan_usb(&s, &mut api, &mut known) {
+                    Source::Usb => match scan_usb(&s, &mut api, &mut known) {
+                        Ok(false) => interval = FRAME,
+                        Ok(true) => {}
+                        Err(e) => {
                             *s.problem.lock().unwrap() = Some(e.to_string());
                         }
-                    }
+                    },
                 }
-                s.scanned.store(true, Ordering::Release);
-                if stopped.recv_timeout(RESCAN_EVERY) != Err(RecvTimeoutError::Timeout) {
+                if interval == RESCAN_EVERY {
+                    s.scanned.store(true, Ordering::Release);
+                }
+                if stopped.recv_timeout(interval) != Err(RecvTimeoutError::Timeout) {
                     return;
                 }
             }
@@ -276,7 +285,8 @@ impl Manager {
 
     /// Waits for the first scan, and for devices to answer their first query.
     pub fn settle(&self) {
-        while !self.ready() {
+        let scan_deadline = Instant::now() + headset_eq::HUB_WAIT;
+        while !self.ready() && self.shared.shutdown.get().is_none() && Instant::now() < scan_deadline {
             thread::sleep(Duration::from_millis(10));
         }
         thread::sleep(Duration::from_millis(100));
@@ -322,7 +332,7 @@ impl Manager {
 
     /// Cancels hub work and wakes the scanner before waiting on other workers.
     pub fn begin_shutdown(&self) {
-        self.shared.shutdown.store(true, Ordering::Release);
+        let _ = self.shared.shutdown.set(Instant::now());
         let _ = self.stop.send(());
     }
 }
@@ -424,8 +434,14 @@ fn pick<'a>(
     Vec::new()
 }
 
-fn scan_usb(shared: &Shared, api: &mut Option<HidApi>, known: &mut Speaks) -> Result<(), hidapi::HidError> {
-    let Ok(_scan) = shared.scan_gate.try_lock() else { return Ok(()) };
+fn scan_usb(shared: &Shared, api: &mut Option<HidApi>, known: &mut Speaks) -> Result<bool, TransportError> {
+    let Ok(scan) = shared.scan_gate.try_lock() else { return Ok(false) };
+    #[cfg(windows)]
+    let hub = headset_eq::WindowsHubLock::new().map_err(TransportError)?;
+    #[cfg(windows)]
+    let Some(lease) = headset_eq::HubLock::try_acquire(&hub).map_err(TransportError)? else {
+        return Ok(false);
+    };
     let api = match api {
         Some(a) => {
             a.refresh_devices()?;
@@ -470,10 +486,6 @@ fn scan_usb(shared: &Shared, api: &mut Option<HidApi>, known: &mut Speaks) -> Re
         *devices = kept;
         gone
     };
-    for d in gone {
-        d.stop();
-    }
-
     for (model, path, usb) in present {
         let name = path.to_string_lossy().into_owned();
         if shared.devices.lock().unwrap().iter().any(|d| d.path == name) {
@@ -482,11 +494,20 @@ fn scan_usb(shared: &Shared, api: &mut Option<HidApi>, known: &mut Speaks) -> Re
         let link = api.open_path(&path).map(|dev| {
             #[cfg(windows)]
             if model.slug == crate::engine::DEVICE {
-                return Box::new(crate::transport::PausableHid::new(dev, path)) as Box<dyn Transport>;
+                return Box::new(crate::transport::PausableHid::with_opener(Some(Hid::new(dev)), move || {
+                    let api = HidApi::new()?;
+                    Ok(Hid::new(api.open_path(&path)?))
+                })) as Box<dyn Transport>;
             }
             Box::new(Hid::new(dev)) as Box<dyn Transport>
         }).map_err(|e| e.to_string());
         add(shared, model, name, usb, link);
     }
-    Ok(())
+    #[cfg(windows)]
+    drop(lease);
+    drop(scan);
+    for d in gone {
+        d.stop();
+    }
+    Ok(true)
 }

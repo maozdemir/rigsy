@@ -1,4 +1,5 @@
 use std::{
+    cell::Cell,
     collections::VecDeque,
     sync::{Arc, Mutex},
 };
@@ -32,6 +33,59 @@ fn ack() -> Vec<u8> {
 }
 fn error() -> Vec<u8> {
     hex(include_str!("fixtures/error.hex"))
+}
+
+fn devices(ids: &[u64]) -> Vec<u8> {
+    use super::super::wire::table;
+    let mut b = flatbuffers::FlatBufferBuilder::new();
+    let ids = b.create_vector(ids);
+    let data = table(&mut b, |b| b.push_slot_always(4, ids));
+    let wrapper = table(&mut b, |b| {
+        b.push_slot(4, 1u8, 0);
+        b.push_slot_always(6, data);
+    });
+    let root = table(&mut b, |b| {
+        b.push_slot(6, 2u8, 0);
+        b.push_slot_always(8, wrapper);
+    });
+    b.finish(root, None);
+    b.finished_data().to_vec()
+}
+
+fn information(id: u64, vendor: &str, primary: &str, wireless: &str) -> Vec<u8> {
+    use super::super::wire::table;
+    let mut b = flatbuffers::FlatBufferBuilder::new();
+    let vendor = b.create_string(vendor);
+    let primary = b.create_string(primary);
+    let wireless = b.create_string(wireless);
+    let data = table(&mut b, |b| {
+        b.push_slot_always(20, vendor);
+        b.push_slot_always(26, primary);
+        b.push_slot_always(28, wireless);
+    });
+    let wrapper = table(&mut b, |b| {
+        b.push_slot(4, 1u8, 0);
+        b.push_slot_always(6, data);
+    });
+    let root = table(&mut b, |b| {
+        b.push_slot(4, id, 0);
+        b.push_slot(6, 1u8, 0);
+        b.push_slot_always(8, wrapper);
+    });
+    b.finish(root, None);
+    b.finished_data().to_vec()
+}
+
+#[test]
+fn accepts_prefixed_mixed_case_and_zero_padded_ids() {
+    let bytes = information(42, "0X000003f0", "0x000002Cc", "0000FfFf");
+    assert_eq!(
+        Message::DeviceInformation(42).decode(&bytes).unwrap(),
+        Reply::Device {
+            vendor: Some(0x03f0),
+            products: [Some(0x02cc), Some(0xffff)]
+        }
+    );
 }
 
 fn shape(bytes: &[u8]) -> (u64, u8, u8, Table<'_>) {
@@ -168,8 +222,32 @@ struct FakeSession {
     replies: VecDeque<Vec<u8>>,
 }
 
+struct FakeClock(Cell<Instant>);
+
+impl Default for FakeClock {
+    fn default() -> Self {
+        Self(Cell::new(Instant::now()))
+    }
+}
+
+impl Clock for FakeClock {
+    fn now(&self) -> Instant {
+        self.0.get()
+    }
+
+    fn sleep(&self, duration: Duration) {
+        self.0.set(self.now() + duration);
+    }
+}
+
 impl Session for FakeSession {
-    fn exchange(&mut self, msg: Message, _: &dyn Fn() -> bool) -> Result<Reply, String> {
+    fn exchange(
+        &mut self,
+        msg: Message,
+        cancelled: &dyn Fn() -> bool,
+        start: impl FnOnce(),
+    ) -> Result<Reply, String> {
+        check(cancelled).map_err(|e| e.to_string())?;
         let event = match msg {
             Message::Greeting => "greeting",
             Message::DeviceList => "list",
@@ -182,7 +260,12 @@ impl Session for FakeSession {
             }
         };
         self.events.lock().unwrap().push(event);
-        msg.decode(&self.replies.pop_front().expect("unexpected message"))
+        let reply = self.replies.pop_front().expect("unexpected message");
+        if reply.is_empty() {
+            return Err("fake transport failure".into());
+        }
+        start();
+        msg.decode(&reply)
     }
 }
 impl Drop for FakeSession {
@@ -231,19 +314,6 @@ fn fake_job_order_retry_and_errors() {
                 "check", "launch", "greeting", "list", "info 7", "info 42", "EQ", "close",
             ][..],
         ),
-        (
-            false,
-            vec![hello, list_reply(), other, {
-                let mut reply = info_reply();
-                let i = reply.windows(4).position(|s| s == b"03F0").unwrap();
-                reply[i] = b'1';
-                reply
-            }],
-            Err(NO_MATCH),
-            &[
-                "check", "launch", "greeting", "list", "info 7", "info 42", "close",
-            ][..],
-        ),
         (true, vec![], Err(IN_USE), &["check"][..]),
     ] {
         let mut host = Fake {
@@ -251,7 +321,14 @@ fn fake_job_order_retry_and_errors() {
             replies: replies.into(),
             events: Default::default(),
         };
-        let result = run(&mut host, (0x03f0, 0x02cc), gains(), &|| false, &|| false);
+        let context = Job::new(&|| false, &|| false);
+        let result = run(
+            &mut host,
+            (0x03f0, 0x02cc),
+            gains(),
+            &context,
+            &FakeClock::default(),
+        );
         assert_eq!(
             result.as_ref().map_err(String::as_str),
             want.as_ref().map_err(|e| *e)
@@ -267,8 +344,123 @@ fn a_cancelled_job_never_checks_or_launches_the_hub() {
         events: Default::default(),
         replies: VecDeque::new(),
     };
-    assert!(run(&mut host, (0x03f0, 0x02cc), gains(), &|| true, &|| false).is_err());
+    assert!(run(
+        &mut host,
+        (0x03f0, 0x02cc),
+        gains(),
+        &Job::new(&|| true, &|| false),
+        &FakeClock::default()
+    )
+    .is_err());
     assert!(host.events.lock().unwrap().is_empty());
+}
+
+fn discover(replies: Vec<Vec<u8>>) -> (Result<(), String>, Vec<&'static str>) {
+    let mut host = Fake {
+        busy: false,
+        events: Default::default(),
+        replies: std::iter::once(Message::Greeting.encode())
+            .chain(replies)
+            .collect(),
+    };
+    let result = run(
+        &mut host,
+        (0x03f0, 0x02cc),
+        gains(),
+        &Job::new(&|| false, &|| false),
+        &FakeClock::default(),
+    );
+    let events = host.events.lock().unwrap().clone();
+    (result, events)
+}
+
+#[test]
+fn polls_past_unrelated_devices_and_uses_the_primary_product_id() {
+    let (result, events) = discover(vec![
+        devices(&[7]),
+        information(7, "03f0", "ffff", "ffff"),
+        devices(&[7, 42]),
+        information(42, "03f0", "02cc", "ffff"),
+        ack(),
+    ]);
+    assert_eq!(result, Ok(()));
+    assert_eq!(
+        &events[3..],
+        ["list", "info 7", "list", "info 42", "EQ", "close"]
+    );
+}
+
+#[test]
+fn info_error_skips_one_id_and_allows_one_retry() {
+    let (result, events) = discover(vec![
+        devices(&[7, 42, 42]),
+        error(),
+        error(),
+        devices(&[7, 42]),
+        error(),
+        info_reply(),
+        ack(),
+    ]);
+    assert_eq!(result, Ok(()));
+    assert_eq!(
+        &events[3..],
+        ["list", "info 7", "info 42", "list", "info 7", "info 42", "EQ", "close"]
+    );
+}
+
+#[test]
+fn several_matching_ids_are_refused() {
+    let (result, events) = discover(vec![
+        list_reply(),
+        information(7, "03f0", "02cc", "ffff"),
+        info_reply(),
+    ]);
+    assert_eq!(
+        result.unwrap_err(),
+        "The headset hub found multiple Cloud III S Wireless devices."
+    );
+    assert!(!events.contains(&"EQ"));
+}
+
+#[test]
+fn the_discovery_deadline_covers_lists_and_information_retries() {
+    let mut host = Fake {
+        busy: false,
+        events: Default::default(),
+        replies: std::iter::once(Message::Greeting.encode())
+            .chain((0..100).flat_map(|poll| {
+                [Some(devices(&[7, 7])), (poll < 2).then(error)]
+                    .into_iter()
+                    .flatten()
+            }))
+            .collect(),
+    };
+    let clock = FakeClock::default();
+    let start = clock.now();
+    let result = run(
+        &mut host,
+        (0x03f0, 0x02cc),
+        gains(),
+        &Job::new(&|| false, &|| false),
+        &clock,
+    );
+    assert_eq!(result.unwrap_err(), NO_MATCH);
+    assert_eq!(clock.now() - start, Duration::from_secs(10));
+    let events = host.events.lock().unwrap();
+    assert_eq!(events.iter().filter(|&&event| event == "list").count(), 100);
+    assert_eq!(events.iter().filter(|&&event| event == "info 7").count(), 2);
+}
+
+#[test]
+fn malformed_info_and_transport_failure_are_fatal() {
+    for (bytes, expected) in [
+        (vec![0], "Invalid headset hub reply."),
+        (vec![], "fake transport failure"),
+    ] {
+        let (result, events) = discover(vec![devices(&[7, 42]), bytes]);
+        assert_eq!(result.unwrap_err(), expected);
+        assert_eq!(&events[3..], ["list", "info 7", "close"]);
+    }
 }
 
 #[test]
@@ -290,7 +482,14 @@ fn a_profile_change_during_discovery_skips_the_write() {
     };
     let events = host.events.clone();
     let superseded = || events.lock().unwrap().last() == Some(&"info 42");
-    assert!(run(&mut host, (0x03f0, 0x02cc), gains(), &|| false, &superseded).is_err());
+    assert!(run(
+        &mut host,
+        (0x03f0, 0x02cc),
+        gains(),
+        &Job::new(&|| false, &superseded),
+        &FakeClock::default()
+    )
+    .is_err());
     assert_eq!(
         *events.lock().unwrap(),
         ["check", "launch", "greeting", "list", "info 7", "info 42", "close"]
@@ -298,19 +497,35 @@ fn a_profile_change_during_discovery_skips_the_write() {
 }
 
 #[test]
-fn greeting_and_list_over_an_ephemeral_rep_socket() {
+fn greeting_list_and_long_eq_frame_over_an_ephemeral_rep_socket() {
     let (addr, server) = peer(|mut stream| {
         handshake(&mut stream, b"REP", b"REQ", 1);
-        for reply in [vec![0x77, 1, 0x24], list_reply()] {
+        for (index, reply) in [vec![0x77, 1, 0x24], list_reply(), ack()]
+            .into_iter()
+            .enumerate()
+        {
             assert_eq!(read(&mut stream, 2), [1, 0]);
-            let header = read(&mut stream, 2);
-            assert_eq!(header[0], 0);
-            let msg = read(&mut stream, header[1].into());
-            if reply.len() == 3 {
-                assert_eq!(msg, reply);
+            if index == 2 {
+                assert_eq!(read(&mut stream, 1), [2]);
+                let len = u64::from_be_bytes(read(&mut stream, 8).try_into().unwrap());
+                assert!(len > 255);
+                let msg = read(&mut stream, len as usize);
+                let (id, action, tag, payload) = shape(&msg);
+                assert_eq!((id, action, tag), (42, 1, 60));
+                assert_eq!(
+                    bands(payload),
+                    bands(shape(&hex(include_str!("fixtures/eq_request.hex"))).3)
+                );
             } else {
-                let (id, action, tag, _) = shape(&msg);
-                assert_eq!((id, action, tag), (0, 2, 1));
+                let header = read(&mut stream, 2);
+                assert_eq!(header[0], 0);
+                let msg = read(&mut stream, header[1].into());
+                if index == 0 {
+                    assert_eq!(msg, reply);
+                } else {
+                    let (id, action, tag, _) = shape(&msg);
+                    assert_eq!((id, action, tag), (0, 2, 1));
+                }
             }
             stream.write_all(&[1, 0, 0, reply.len() as u8]).unwrap();
             stream.write_all(&reply).unwrap();
@@ -318,12 +533,24 @@ fn greeting_and_list_over_an_ephemeral_rep_socket() {
     });
     let mut req = Connection::connect(addr, Socket::Req, TIMEOUT).unwrap();
     assert_eq!(
-        exchange(&mut req, Message::Greeting, &mut || Ok(())).unwrap(),
+        exchange(&mut req, Message::Greeting, &mut || Ok(()), || {}).unwrap(),
         Reply::Okay
     );
     assert_eq!(
-        exchange(&mut req, Message::DeviceList, &mut || Ok(())).unwrap(),
+        exchange(&mut req, Message::DeviceList, &mut || Ok(()), || {}).unwrap(),
         Reply::Devices(vec![7, 42])
     );
+    let eq_started = Cell::new(false);
+    assert_eq!(
+        exchange(
+            &mut req,
+            Message::OnboardEqConfiguration(42, gains()),
+            &mut || Ok(()),
+            || eq_started.set(true)
+        )
+        .unwrap(),
+        Reply::Okay
+    );
+    assert!(eq_started.get());
     server.join().unwrap();
 }

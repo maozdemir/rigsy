@@ -16,6 +16,7 @@ pub(super) enum Message {
 pub(super) enum Reply {
     Okay,
     Devices(Vec<u64>),
+    DeviceUnavailable,
     Device {
         vendor: Option<u16>,
         products: [Option<u16>; 2],
@@ -72,8 +73,13 @@ impl Message {
         }
         let invalid = |_: Invalid| "Invalid headset hub reply.".to_string();
         let root = Table::root(bytes).map_err(invalid)?;
-        if let Some(why) = root.text(3).map_err(invalid)?.filter(|s| !s.is_empty()) {
-            return Err(why.into());
+        if let Some(why) = root.text(3).map_err(invalid)? {
+            if matches!(self, Self::DeviceInformation(_)) {
+                return Ok(Reply::DeviceUnavailable);
+            }
+            if !why.is_empty() {
+                return Err(why.into());
+            }
         }
         self.decode_payload(root).map_err(invalid)
     }
@@ -105,7 +111,13 @@ impl Message {
             }
             Self::DeviceInformation(_) => {
                 let hex = |i| {
-                    Ok::<_, Invalid>(data.text(i)?.and_then(|s| u16::from_str_radix(s, 16).ok()))
+                    Ok::<_, Invalid>(data.text(i)?.and_then(|s| {
+                        let digits = s
+                            .strip_prefix("0x")
+                            .or_else(|| s.strip_prefix("0X"))
+                            .unwrap_or(s);
+                        u16::from_str_radix(digits, 16).ok()
+                    }))
                 };
                 Ok(Reply::Device {
                     vendor: hex(8)?,

@@ -71,30 +71,29 @@ impl Transport for Hid {
     }
 }
 
-#[cfg(windows)]
-pub(crate) struct PausableHid {
-    path: std::ffi::CString,
-    io: Option<Hid>,
+#[cfg(any(windows, test))]
+pub(crate) struct PausableHid<T, Open> {
+    io: Option<T>,
+    open: Open,
 }
 
-#[cfg(windows)]
-impl PausableHid {
-    pub(crate) fn new(device: HidDevice, path: std::ffi::CString) -> Self {
-        Self {
-            path,
-            io: Some(Hid::new(device)),
-        }
+#[cfg(any(windows, test))]
+impl<T, Open: FnMut() -> Result<T, TransportError>> PausableHid<T, Open> {
+    pub(crate) fn with_opener(io: Option<T>, open: Open) -> Self {
+        Self { io, open }
     }
 
-    fn io(&mut self) -> Result<&mut Hid, TransportError> {
+    fn io(&mut self) -> Result<&mut T, TransportError> {
         self.io
             .as_mut()
             .ok_or_else(|| TransportError("The headset USB connection is paused.".into()))
     }
 }
 
-#[cfg(windows)]
-impl Transport for PausableHid {
+#[cfg(any(windows, test))]
+impl<T: Transport, Open: FnMut() -> Result<T, TransportError> + Send> Transport
+    for PausableHid<T, Open>
+{
     fn send(&mut self, r: &Report) -> Result<(), TransportError> {
         self.io()?.send(r)
     }
@@ -111,9 +110,63 @@ impl Transport for PausableHid {
 
     fn resume(&mut self) -> Result<(), TransportError> {
         if self.io.is_none() {
-            let api = hidapi::HidApi::new()?;
-            self.io = Some(Hid::new(api.open_path(&self.path)?));
+            self.io = Some((self.open)()?);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+
+    struct Fake(Arc<AtomicUsize>);
+
+    impl Drop for Fake {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    impl Transport for Fake {
+        fn send(&mut self, _: &Report) -> Result<(), TransportError> {
+            Ok(())
+        }
+
+        fn poll(&mut self) -> Result<Option<Vec<u8>>, TransportError> {
+            Ok(Some(vec![42]))
+        }
+    }
+
+    #[test]
+    fn pausable_hid_closes_and_reopens_the_handle_with_the_same_opener() {
+        let drops = Arc::new(AtomicUsize::new(0));
+        let reopened = drops.clone();
+        let mut attempts = 0;
+        let mut hid = PausableHid::with_opener(Some(Fake(drops.clone())), move || {
+            attempts += 1;
+            if attempts == 1 {
+                return Err(TransportError("fake open failure".into()));
+            }
+            assert_eq!(attempts, 2);
+            Ok(Fake(reopened.clone()))
+        });
+        assert_eq!(hid.poll().unwrap(), Some(vec![42]));
+        hid.pause();
+        hid.pause();
+        assert_eq!(drops.load(Ordering::Relaxed), 1);
+        assert!(hid.poll().is_err());
+        assert!(hid.send(&Report::output(vec![0])).is_err());
+        assert!(hid.resume().is_err());
+        assert!(hid.poll().is_err());
+        hid.resume().unwrap();
+        hid.resume().unwrap();
+        assert_eq!(hid.poll().unwrap(), Some(vec![42]));
+        drop(hid);
+        assert_eq!(drops.load(Ordering::Relaxed), 2);
     }
 }

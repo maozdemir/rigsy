@@ -33,6 +33,9 @@ pub fn equalizer(ui: &mut Ui, config: &mut DeviceConfig, device: &Device, link: 
         match status {
             EqualizerStatus::Unset => { ui.label(soft("This profile leaves the headset equaliser as it is.")); }
             EqualizerStatus::Applying => { ui.label(soft("Applying…")); }
+            EqualizerStatus::WaitingForHeadset => {
+                ui.label(soft(halyard_core::headset_eq::WAKE_MESSAGE));
+            }
             EqualizerStatus::Saved => { ui.label(soft("Saved in the headset")); }
             EqualizerStatus::Failed(why) => {
                 ui.colored_label(BAD, why);

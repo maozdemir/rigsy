@@ -21,11 +21,18 @@ fn occupied(ours: Option<u32>, listeners: &[Listener]) -> Result<bool, String> {
         let name = name.to_ascii_lowercase();
         name.starts_with("ngenuity") && name.contains("hub")
     };
-    Ok(listeners
+    let other_hub = process::process_exists(ours, hub)
+        .map_err(|e| format!("Can't check for a running NGENUITY hub. {e}"))?;
+    if other_hub {
+        return Ok(true);
+    }
+    if listeners
         .iter()
         .any(|l| PORTS.contains(&l.port) && Some(l.pid) != ours)
-        || process::process_exists(ours, hub)
-            .map_err(|e| format!("Can't check for a running NGENUITY hub. {e}"))?)
+    {
+        return Err("A port required by the headset hub is already in use.".into());
+    }
+    Ok(false)
 }
 
 impl super::Host for Host {
@@ -83,7 +90,12 @@ struct Running {
 }
 
 impl Session for Running {
-    fn exchange(&mut self, msg: Message, cancelled: &dyn Fn() -> bool) -> Result<Reply, String> {
+    fn exchange(
+        &mut self,
+        msg: Message,
+        cancelled: &dyn Fn() -> bool,
+        start: impl FnOnce(),
+    ) -> Result<Reply, String> {
         check(cancelled).map_err(|e| e.to_string())?;
         let listeners = process::listeners()?;
         if occupied(Some(self.child.0.pid), &listeners)? {
@@ -95,7 +107,12 @@ impl Session for Running {
         {
             return Err("The headset hub closed its request socket.".into());
         }
-        super::exchange(&mut self.req, msg, &mut || self.child.check(cancelled))
+        super::exchange(
+            &mut self.req,
+            msg,
+            &mut || self.child.check(cancelled),
+            start,
+        )
     }
 }
 

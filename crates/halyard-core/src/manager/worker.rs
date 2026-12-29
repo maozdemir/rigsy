@@ -1,4 +1,12 @@
 use super::*;
+use crate::headset_eq::{HubLock, IdleHubLock, Job};
+
+enum EqualizerTick {
+    Continue,
+    Paused,
+    Resumed,
+    Stop,
+}
 
 pub(super) struct Worker {
     model: &'static Model,
@@ -35,32 +43,103 @@ impl Worker {
         eq: Option<&headset_eq::Control>,
         simulated: bool,
     ) {
-        if let Err(e) = self.serve(rx, eq, |gains, cancelled, superseded| {
-            if simulated {
-                return Ok(());
-            }
+        let result = match eq {
             #[cfg(windows)]
-            return crate::engine::hub::apply(
-                eq.ok_or("The headset equaliser is unavailable.")?.usb,
-                gains,
-                cancelled,
-                superseded,
-            );
-            #[cfg(not(windows))]
-            {
-                let _ = (gains, cancelled, superseded);
-                Err("The headset equaliser is available on Windows.".into())
-            }
-        }) {
+            Some(eq) if !simulated => headset_eq::WindowsHubLock::new()
+                .map_err(TransportError)
+                .and_then(|lock| {
+                    self.serve(rx, Some(eq), &lock, |gains, job| {
+                        crate::engine::hub::apply(eq.usb, gains, job)
+                    })
+                }),
+            _ => self.serve(rx, eq, &IdleHubLock, |_, _| {
+                if simulated {
+                    Ok(())
+                } else {
+                    Err("The headset equaliser is available on Windows.".into())
+                }
+            }),
+        };
+        if let Err(e) = result {
             self.status.write().unwrap().link = Link::Failed(e.to_string());
         }
+    }
+
+    fn equalizer_tick(
+        &mut self,
+        eq: &headset_eq::Control,
+        lock: &impl HubLock,
+        paused: &mut bool,
+        rx: &Receiver<Cmd>,
+        job: &mut impl FnMut([f32; 10], &Job<'_>) -> Result<(), String>,
+    ) -> Result<EqualizerTick, TransportError> {
+        let now = Instant::now();
+        if eq.shutdown_deadline().is_some_and(|until| now >= until) {
+            return Ok(EqualizerTick::Stop);
+        }
+        let ready = self.status.read().unwrap().link == Link::Ready;
+        let Some(_lease) = lock.try_acquire().map_err(TransportError)? else {
+            if !*paused {
+                self.io.pause();
+                *paused = true;
+            }
+            if ready && !eq.cancelled() {
+                eq.wait_for_hub(now);
+            }
+            return Ok(EqualizerTick::Paused);
+        };
+        let due = !*paused && ready && eq.due(now);
+        let mut outcome = EqualizerTick::Continue;
+        if due || *paused {
+            // Both hub work and reopening HID must exclude scanner probes.
+            let Some(_gate) = eq.try_scan_gate() else {
+                return Ok(if *paused {
+                    EqualizerTick::Paused
+                } else {
+                    EqualizerTick::Continue
+                });
+            };
+            if due && !*paused {
+                self.listen()?;
+            }
+            if due && self.status.read().unwrap().link == Link::Ready {
+                eq.run_due(now, |gains, context| {
+                    if !*paused {
+                        self.io.pause();
+                        *paused = true;
+                    }
+                    job(gains, context)
+                });
+            }
+            if *paused {
+                self.io.resume()?;
+                *paused = false;
+                if !eq.cancelled() && eq.awaiting_write() {
+                    // A pending write needs a current link reading after a
+                    // pause. The regular poll below will query it immediately.
+                    self.note(Reading::Linked(false));
+                }
+                outcome = EqualizerTick::Resumed;
+            }
+        }
+        if let Some(deadline) = eq.shutdown_deadline() {
+            while Instant::now() < deadline {
+                let Ok(cmd) = rx.try_recv() else { break };
+                if !self.handle_command(cmd, rx)? {
+                    break;
+                }
+            }
+            return Ok(EqualizerTick::Stop);
+        }
+        Ok(outcome)
     }
 
     pub(super) fn serve(
         &mut self,
         rx: Receiver<Cmd>,
         eq: Option<&headset_eq::Control>,
-        mut job: impl FnMut([f32; 10], &dyn Fn() -> bool, &dyn Fn() -> bool) -> Result<(), String>,
+        lock: &impl HubLock,
+        mut job: impl FnMut([f32; 10], &Job<'_>) -> Result<(), String>,
     ) -> Result<(), TransportError> {
         let frame_time = match self.model.protocol {
             Protocol::Dart if self.model.slug.contains("wireless") => FRAME_WIRELESS,
@@ -75,47 +154,28 @@ impl Worker {
         }
         let mut next_ask = Instant::now();
         let mut next_frame = Instant::now();
+        let mut paused = false;
         loop {
+            if let Some(eq) = eq {
+                match self.equalizer_tick(eq, lock, &mut paused, &rx, &mut job)? {
+                    EqualizerTick::Continue => {}
+                    EqualizerTick::Paused => {
+                        thread::sleep(frame_time);
+                        continue;
+                    }
+                    EqualizerTick::Resumed => next_ask = Instant::now(),
+                    EqualizerTick::Stop => return Ok(()),
+                }
+            }
             let wait = next_frame.saturating_duration_since(Instant::now());
             match rx.recv_timeout(wait) {
-                Ok(Cmd::Stop) | Err(RecvTimeoutError::Disconnected) => return Ok(()),
-                Ok(Cmd::Configure(c, m)) => {
-                    // Sliders produce a burst of these; only the newest counts.
-                    let (mut c, mut m, mut after) = (c, m, None);
-                    while let Ok(next) = rx.try_recv() {
-                        match next {
-                            Cmd::Configure(c2, m2) => (c, m) = (c2, m2),
-                            other => {
-                                after = Some(other);
-                                break;
-                            }
-                        }
-                    }
-                    self.configure(*c, m)?;
-                    match after {
-                        Some(Cmd::Stop) => return Ok(()),
-                        Some(cmd) => self.act(cmd)?,
-                        None => {}
+                Err(RecvTimeoutError::Disconnected) => return Ok(()),
+                Ok(cmd) => {
+                    if !self.handle_command(cmd, &rx)? {
+                        return Ok(());
                     }
                 }
-                Ok(cmd) => self.act(cmd)?,
                 Err(RecvTimeoutError::Timeout) => {
-                    if let Some(eq) = eq {
-                        // This is the only thread that reads or writes this HID
-                        // transport. Commands stay queued while the hub owns it.
-                        let attempted =
-                            eq.run_due(Instant::now(), |gains, cancelled, superseded| {
-                                self.io.pause();
-                                job(gains, cancelled, superseded)
-                            });
-                        if eq.cancelled() {
-                            return Ok(());
-                        }
-                        if attempted {
-                            self.io.resume()?;
-                            next_ask = Instant::now();
-                        }
-                    }
                     next_frame = Instant::now() + frame_time;
                     self.light()?;
                     self.listen()?;
@@ -130,6 +190,30 @@ impl Worker {
                     }
                 }
             }
+        }
+    }
+
+    fn handle_command(&mut self, cmd: Cmd, rx: &Receiver<Cmd>) -> Result<bool, TransportError> {
+        let cmd = if let Cmd::Configure(mut config, mut macros) = cmd {
+            // Sliders produce a burst of these; only the newest counts.
+            let next = loop {
+                match rx.try_recv() {
+                    Ok(Cmd::Configure(c, m)) => (config, macros) = (c, m),
+                    other => break other.ok(),
+                }
+            };
+            self.configure(*config, macros)?;
+            next
+        } else {
+            Some(cmd)
+        };
+        match cmd {
+            Some(Cmd::Stop) => Ok(false),
+            Some(cmd) => {
+                self.act(cmd)?;
+                Ok(true)
+            }
+            None => Ok(true),
         }
     }
 
