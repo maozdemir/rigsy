@@ -16,7 +16,7 @@ use crate::{
 /// Models shown by `--demo`.
 pub const DEMO_MODELS: &[&str] = &[
     "alloy-origins", "alloy-origins-60", "pulsefire-dart-wireless", "pulsefire-surge",
-    "cloud-alpha-wireless", "quadcast-s",
+    "cloud-alpha-wireless", "cloud-iii-s-wireless", "quadcast-s",
 ];
 
 pub struct Sim {
@@ -91,6 +91,27 @@ impl Sim {
             _ => {}
         }
     }
+
+    fn cloud_iii_s(&mut self, cmd: u8, value: [u8; 2]) {
+        match cmd {
+            0x01 => self.muted = value[0],
+            0x0b => self.prompts = value[0],
+            0x0d => self.sidetone = value[0],
+            0x4a => self.auto_off = (u16::from_be_bytes(value) / 60).min(255) as u8,
+            _ => {}
+        }
+        let value = match cmd {
+            0x02 => [2, 0],
+            0x04 => [self.muted, 0],
+            0x06 => [82, 0],
+            0x14 => [self.prompts, 0],
+            0x16 => [self.sidetone, 0],
+            0x48 => [0, 0],
+            0x4b => (u16::from(self.auto_off) * 60).to_be_bytes(),
+            _ => return,
+        };
+        self.reply(&[0x0c, 2, 3, 1, 0, cmd, value[0], value[1]]);
+    }
 }
 
 impl Transport for Sim {
@@ -106,6 +127,11 @@ impl Transport for Sim {
             match self.protocol {
                 Protocol::Dart => self.dart(&r.bytes[1..]),
                 Protocol::CloudAlpha => self.alpha(r.bytes[2], r.bytes[3]),
+                Protocol::CloudIIIS => {
+                    if let [_, _, _, _, _, cmd, hi, lo, ..] = r.bytes.as_slice() {
+                        self.cloud_iii_s(*cmd, [*hi, *lo]);
+                    }
+                }
                 _ => {}
             }
         }

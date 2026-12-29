@@ -14,6 +14,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use halyard_core::{
     autoswitch, catalog,
     effects::{Effect, Lighting},
+    engine::{self, Engine},
     manager::{Device, Link, Manager, Source},
     profile::{self, Profile, Store},
     protocol::{
@@ -62,6 +63,11 @@ enum Command {
     Pointer(PointerArgs),
     /// Change headset settings.
     Headset(HeadsetArgs),
+    /// Show or change sound engine settings.
+    Sound {
+        #[command(subcommand)]
+        action: Option<SoundCmd>,
+    },
     /// Manage profiles.
     #[command(subcommand)]
     Profile(ProfileCmd),
@@ -162,6 +168,12 @@ impl Switch {
 }
 
 #[derive(Subcommand)]
+enum SoundCmd {
+    /// Set surround for the Cloud III S in the active profile.
+    Surround { setting: Switch },
+}
+
+#[derive(Subcommand)]
 enum ProfileCmd {
     /// List profiles; the active one is marked.
     List,
@@ -188,6 +200,7 @@ fn main() -> Result<()> {
         Command::Light(a) => light(&connect(), &store, a)?,
         Command::Pointer(a) => pointer(&connect(), &store, a)?,
         Command::Headset(a) => headset_cmd(&connect(), a)?,
+        Command::Sound { action } => sound_cmd(&store, cli.demo, action)?,
         Command::Profile(ProfileCmd::List) => {
             let active = store.settings().active;
             let (all, bad) = store.load_all();
@@ -219,7 +232,7 @@ fn main() -> Result<()> {
             store.create(&p)?;
             say!("Added {}.", p.name);
         }
-        Command::Run { follow_apps } => run(&connect(), &store, follow_apps)?,
+        Command::Run { follow_apps } => run(&connect(), &store, follow_apps, cli.demo)?,
         Command::UdevRules => print!("{}", udev::rules()),
     }
     Ok(())
@@ -340,6 +353,31 @@ fn note_live(p: &Profile) {
     if p.devices.values().any(|d| d.lighting.is_some()) {
         say!("Lighting shows while Halyard is running: open the app or use `halyard run`.");
     }
+    if p.devices.get(engine::DEVICE).and_then(|d| d.sound.as_ref()).is_some() {
+        say!("Sound processing needs the Halyard window or `halyard run`.");
+    }
+}
+
+fn sound_cmd(store: &Store, demo: bool, action: Option<SoundCmd>) -> Result<()> {
+    let mut p = active(store)?;
+    match action {
+        Some(SoundCmd::Surround { setting }) => {
+            p.devices.entry(engine::DEVICE.into()).or_default()
+                .sound.get_or_insert_with(Default::default).surround = Some(setting.on());
+            store.save(&p)?;
+            say!("Saved to the {} profile.", p.name);
+            say!("Sound processing needs the Halyard window or `halyard run` after this command exits.");
+        }
+        None => {
+            say!("Sound engine: {}", engine::idle_state(demo));
+            if let Some(sound) = p.devices.get(engine::DEVICE).and_then(|d| d.sound.as_ref()) {
+                if sound.active() {
+                    say!("The {} profile requests sound processing. Open Halyard or use `halyard run` to apply it.", p.name);
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn light(m: &Manager, store: &Store, a: LightArgs) -> Result<()> {
@@ -459,11 +497,15 @@ fn headset_cmd(m: &Manager, a: HeadsetArgs) -> Result<()> {
     Ok(())
 }
 
-fn run(m: &Manager, store: &Store, follow: bool) -> Result<()> {
+fn run(m: &Manager, store: &Store, follow: bool, demo: bool) -> Result<()> {
     let stop = Arc::new(AtomicBool::new(false));
     let flag = stop.clone();
     ctrlc::set_handler(move || flag.store(true, Ordering::Relaxed))?;
     let watcher = autoswitch::Watcher;
+    let sound = Engine::start(demo);
+    let mut sound_state = engine::State::Off;
+    let mut mic_waiting = false;
+    let mut rejected_settings = Vec::new();
     let mut showing: Option<Profile> = None;
     while !stop.load(Ordering::Relaxed) {
         // Reading from disk each round picks up edits made in the app.
@@ -479,8 +521,24 @@ fn run(m: &Manager, store: &Store, follow: bool) -> Result<()> {
                 say!("Applying {}.", want.name);
             }
             m.apply(&want);
+            sound.apply(&want);
             showing = Some(want);
         }
+        let status = sound.status();
+        if status.state != sound_state {
+            say!("Sound engine: {}", status.state);
+            sound_state = status.state;
+        }
+        if status.mic_waiting && !mic_waiting {
+            say!("Mic clean-up is waiting for the headset microphone.");
+        }
+        mic_waiting = status.mic_waiting;
+        for setting in &status.rejected_settings {
+            if !rejected_settings.contains(setting) {
+                say!("{setting}");
+            }
+        }
+        rejected_settings = status.rejected_settings;
         for _ in 0..20 {
             if stop.load(Ordering::Relaxed) {
                 break;

@@ -4,6 +4,7 @@ mod audio;
 mod lighting;
 mod pointer;
 mod profiles;
+mod sound;
 mod stage;
 mod theme;
 mod widgets;
@@ -189,6 +190,7 @@ impl Running {
 
 struct App {
     manager: Manager,
+    sound: halyard_core::engine::Engine,
     store: Store,
     settings: Settings,
     list: Vec<Profile>,
@@ -234,8 +236,11 @@ impl App {
         settings.active = list[current].name.clone();
         let manager = Manager::start(if demo { Source::Demo } else { Source::Usb });
         manager.apply(&list[current]);
+        let sound = halyard_core::engine::Engine::start(demo);
+        sound.apply(&list[current]);
         App {
             manager,
+            sound,
             store,
             chosen: settings.active.clone(),
             settings,
@@ -269,6 +274,7 @@ impl App {
             Ok(()) => {
                 self.problem = None;
                 self.manager.apply(&self.list[self.current]);
+                self.sound.apply(&self.list[self.current]);
             }
             Err(e) => self.problem = Some(e),
         }
@@ -545,9 +551,12 @@ impl App {
             self.light.touch(&mut config, t, extend);
         }
 
-        if let Link::Blocked(why) | Link::Failed(why) = &st.link {
-            blocked(ui, &st.link, why);
-            return;
+        match &st.link {
+            Link::Blocked(why) | Link::Failed(why) if !sound::supports(d) => {
+                blocked(ui, &st.link, why);
+                return;
+            }
+            _ => {}
         }
 
         // Tabs
@@ -582,7 +591,14 @@ impl App {
                             self.save_wait = Some((d.id.clone(), st.saves));
                         }
                     }
-                    Tab::Audio => audio::show(ui, &mut config, d, &st),
+                    Tab::Audio => {
+                        if let Link::Blocked(why) | Link::Failed(why) = &st.link {
+                            blocked(ui, &st.link, why);
+                        } else {
+                            audio::show(ui, &mut config, d, &st);
+                        }
+                        sound::show(ui, &mut config, d, &self.sound.status());
+                    }
                 }
             });
         });

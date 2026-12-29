@@ -37,9 +37,30 @@ What works depends on the model:
 | Cloud Flight | Battery |
 | QuadCast S, DuoCast, Pulsefire Mat RGB, Fury Ultra | Lighting |
 
-`halyard models` prints the same list. There is no keyboard remapping, switch for
-7.1 surround, headset
-equaliser or firmware updating.
+`halyard models` prints the same list. Keyboard remapping and firmware updates
+are unavailable.
+
+## Sound engine on Windows
+
+The Cloud III S Wireless headset can use the optional sound engine for
+surround, EQ, bass and microphone clean-up. It needs NGENUITY installed with
+its virtual audio driver. Keep NGENUITY closed while Halyard uses the engine.
+Halyard starts the installed engine as needed. If the headset is disconnected,
+Halyard waits for it to return. If NGENUITY is using the engine, close NGENUITY
+and Halyard will try again. Playback can run while mic clean-up waits for the
+headset microphone. No HP software, drivers or assets are included.
+
+Missing sound settings use neutral defaults. Switching to a profile without
+sound settings turns processing off. A refused setting is shown in the Sound
+engine section while other processing continues.
+
+For surround, set your games to use **NGENUITY - 8 Channel Spatial** in
+Windows sound settings. For microphone clean-up, choose **NGENUITY - Microphone**
+in your apps (it may appear as **NGENUITY - Microphone Mix**).
+
+`halyard sound` checks engine availability. `halyard sound surround on` saves
+the setting to your active profile. Keep the Halyard window or `halyard run`
+open to apply sound processing.
 
 ## Try it without hardware
 

@@ -82,3 +82,29 @@ headset with `0D 00 00 00 kind value`.
 | Cloud III S Wireless | `0C 02 03 q 00 cmd value`; `q` is 1 to ask, 0 to set | 1 mute, 11 voice prompts, 13 sidetone, 74 auto-off (seconds, two bytes, high first) |
 | Cloud Alpha Wireless | `21 BB cmd value` | 16 sidetone, 17 sidetone volume, 18 auto-off, 19 voice prompts, 21 mute |
 | Cloud Flight | `21 FF 05` | none; replies with cell voltage, which Halyard converts to a percentage |
+
+## Windows sound engine
+
+These interface facts come from observing the locally installed NGENUITY
+audio engine for interoperability. The engine opens loopback ZMTP sockets for
+requests and notifications. It echoes the three-byte greeting `77 01 24`.
+Synchronous requests and replies each carry one FlatBuffers message with a
+tagged payload. Start, playback mode and device assignment can take up to
+15 seconds. Other requests normally have a two-second deadline.
+Published messages start with the topic `0D 01 00`.
+
+The engine starts in microphone-only mode. Halyard enables playback and
+assigns the Windows friendly names of the physical headset output and, when
+needed, its microphone. Windows and individual apps control which virtual
+endpoints receive their audio.
+
+Halyard sends the active profile's complete effective settings at startup,
+including neutral defaults for omitted fields. It refreshes endpoint names
+while running, waits for a missing headset, and resumes microphone processing
+when capture returns. A rejected setting is reported separately from a
+transport failure. A transport failure allows up to three retries with backoff,
+and a healthy minute restores the retry budget.
+
+Halyard checks periodically for another owner and waits for that owner to
+release the engine. It also keeps its own process alive briefly after settings
+return to neutral so a slider crossing zero can reuse the connection.
