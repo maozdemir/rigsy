@@ -1,9 +1,57 @@
 use eframe::egui::{Slider, Ui};
 use halyard_core::{
+    headset_eq::{Status as EqualizerStatus, FREQUENCIES},
     manager::{Device, Link, Status},
     profile::DeviceConfig,
     protocol::headset::{abilities, Abilities, Setting},
 };
+
+pub fn equalizer(ui: &mut Ui, config: &mut DeviceConfig, device: &Device, link: &Link) {
+    let Some((status, last_saved)) = device.headset_equalizer() else { return };
+    ui.separator();
+    ui.label(title("Headset equaliser"));
+    ui.label(soft("Stored in the headset. It works without the sound engine."));
+    let previous = config.headset.as_ref().and_then(|h| h.equalizer);
+    let mut gains = previous.or(last_saved).unwrap_or([0.0; 10]);
+    let mut changed = false;
+    let available = !matches!(link, Link::Blocked(_) | Link::Failed(_));
+    ui.add_enabled_ui(available, |ui| {
+        for (gain, hz) in gains.iter_mut().zip(FREQUENCIES) {
+            row(ui, &format!("{hz} Hz"), |ui| {
+                changed |= ui.add(Slider::new(gain, -8.0..=8.0).step_by(0.1).suffix(" dB")).changed();
+            });
+        }
+        if ui.button("Flat").clicked() {
+            gains = [0.0; 10];
+            changed = true;
+        }
+    });
+    if changed {
+        config.headset.get_or_insert_with(Default::default).equalizer = Some(gains);
+    }
+    if available {
+        match status {
+            EqualizerStatus::Unset => { ui.label(soft("This profile leaves the headset equaliser as it is.")); }
+            EqualizerStatus::Applying => { ui.label(soft("Applying…")); }
+            EqualizerStatus::Saved => { ui.label(soft("Saved in the headset")); }
+            EqualizerStatus::Failed(why) => {
+                ui.colored_label(BAD, why);
+                if ui.button("Retry").clicked() {
+                    device.retry_headset_equalizer();
+                }
+            }
+        }
+    } else {
+        ui.label(soft("The headset must be accessible to apply this setting."));
+    }
+    let non_flat = |gains: [f32; 10]| gains.iter().any(|&gain| gain != 0.0);
+    if (changed.then_some(gains).or(previous).is_some_and(non_flat)
+            || last_saved.is_some_and(non_flat))
+        && config.sound.as_ref().and_then(|s| s.eq).is_some_and(non_flat)
+    {
+        ui.colored_label(WARN, "The headset and sound engine equalisers add up.");
+    }
+}
 
 use crate::{
     theme::*,

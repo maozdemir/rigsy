@@ -5,6 +5,8 @@ mod endpoint;
 #[cfg(windows)]
 mod find;
 #[cfg(any(windows, test))]
+pub(crate) mod hub;
+#[cfg(any(windows, test))]
 mod link;
 #[cfg(windows)]
 mod process;
@@ -195,6 +197,13 @@ impl Engine {
             .map(|s| s.clone())
             .unwrap_or_else(|_| Status::new(State::Failed("The sound worker stopped.".into())))
     }
+
+    pub fn begin_shutdown(&mut self) {
+        if !self.shutdown.swap(true, Ordering::AcqRel) {
+            let (unused, _) = mpsc::channel();
+            drop(std::mem::replace(&mut self.desired, unused));
+        }
+    }
 }
 
 impl Status {
@@ -210,9 +219,7 @@ impl Status {
 
 impl Drop for Engine {
     fn drop(&mut self) {
-        self.shutdown.store(true, Ordering::Release);
-        let (unused, _) = mpsc::channel();
-        drop(std::mem::replace(&mut self.desired, unused));
+        self.begin_shutdown();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }

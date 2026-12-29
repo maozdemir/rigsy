@@ -1,4 +1,4 @@
-//! The two ZMTP sockets used by the local audio engine.
+//! The ZMTP sockets used by the local NGENUITY services.
 
 use std::{
     io::{self, Read, Write},
@@ -73,7 +73,7 @@ impl Connection {
         let mut major = [0];
         self.read(&mut major, until)?;
         if major != [3] {
-            return Err(invalid("The sound engine needs ZMTP 3."));
+            return Err(invalid("Expected ZMTP 3."));
         }
         let mut greeting = [0; 53];
         greeting[0] = 1;
@@ -81,7 +81,7 @@ impl Connection {
         self.write(&greeting, until)?;
         self.read(&mut greeting, until)?;
         if &greeting[1..21] != b"NULL\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0" {
-            return Err(invalid("The sound engine did not offer ZMTP NULL."));
+            return Err(invalid("The peer did not offer ZMTP NULL."));
         }
         self.minor = greeting[0];
         let mut ready = b"\x05READY\x0bSocket-Type\0\0\0\x03".to_vec();
@@ -99,7 +99,7 @@ impl Connection {
             return Err(peer_error(body));
         }
         if name != b"READY" || !self.compatible(body)? {
-            return Err(invalid("The sound engine socket type did not match."));
+            return Err(invalid("The ZMTP peer socket type did not match."));
         }
         Ok(())
     }
@@ -352,7 +352,7 @@ impl<'a> Deadline<'a> {
             .filter(|d| !d.is_zero())
             // Wake before the deadline to check shutdown and the owned process.
             .map(|d| d.min(Duration::from_millis(50)))
-            .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "Sound engine timed out."))
+            .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "Timed out waiting for the ZMTP peer."))
     }
 }
 

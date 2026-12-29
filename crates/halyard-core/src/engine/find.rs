@@ -17,21 +17,29 @@ use windows::{
 pub const EXE: &str = "ngenuity3-srv-audio-engine.exe";
 
 pub fn engine() -> Option<PathBuf> {
-    [KEY_WOW64_64KEY, KEY_WOW64_32KEY]
-        .into_iter()
-        .find_map(installed)
-        .or_else(|| from_dir(&PathBuf::from(env::var_os("ProgramFiles")?).join("NGENUITY")))
+    service(&format!("AudioEngineService/{EXE}"), &|| false)
 }
 
-fn from_dir(dir: &Path) -> Option<PathBuf> {
+pub(super) fn service(relative: &str, cancelled: &dyn Fn() -> bool) -> Option<PathBuf> {
+    [KEY_WOW64_64KEY, KEY_WOW64_32KEY]
+        .into_iter()
+        .find_map(|view| installed(view, relative, cancelled))
+        .or_else(|| {
+            if cancelled() {
+                return None;
+            }
+            from_dir(&PathBuf::from(env::var_os("ProgramFiles")?).join("NGENUITY"), relative)
+        })
+}
+
+fn from_dir(dir: &Path, relative: &str) -> Option<PathBuf> {
     if !dir.is_absolute() {
         return None;
     }
     let path = dir
         .join("Assets")
         .join("Services")
-        .join("AudioEngineService")
-        .join(EXE);
+        .join(relative);
     path.is_file().then_some(path)
 }
 
@@ -44,7 +52,10 @@ impl Drop for Key {
     }
 }
 
-fn installed(view: REG_SAM_FLAGS) -> Option<PathBuf> {
+fn installed(view: REG_SAM_FLAGS, relative: &str, cancelled: &dyn Fn() -> bool) -> Option<PathBuf> {
+    if cancelled() {
+        return None;
+    }
     let mut key = HKEY::default();
     let path = w!("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall");
     // The output handle is valid only after a successful open.
@@ -56,6 +67,9 @@ fn installed(view: REG_SAM_FLAGS) -> Option<PathBuf> {
     let key = Key(key);
     let mut name = [0u16; 256];
     for index in 0.. {
+        if cancelled() {
+            return None;
+        }
         let mut len = name.len() as u32;
         // Windows limits key names to 255 UTF-16 units.
         if unsafe {
@@ -77,7 +91,7 @@ fn installed(view: REG_SAM_FLAGS) -> Option<PathBuf> {
         let sub = PCWSTR(name.as_ptr());
         if value(&key, sub, w!("DisplayName")).as_deref() == Some("NGENUITY") {
             if let Some(path) =
-                value(&key, sub, w!("InstallLocation")).and_then(|dir| from_dir(Path::new(&dir)))
+                value(&key, sub, w!("InstallLocation")).and_then(|dir| from_dir(Path::new(&dir), relative))
             {
                 return Some(path);
             }

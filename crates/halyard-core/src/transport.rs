@@ -19,6 +19,10 @@ pub trait Transport: Send {
     fn send(&mut self, r: &Report) -> Result<(), TransportError>;
     /// The next waiting input report, or `None` when there is none.
     fn poll(&mut self) -> Result<Option<Vec<u8>>, TransportError>;
+    fn pause(&mut self) {}
+    fn resume(&mut self) -> Result<(), TransportError> {
+        Ok(())
+    }
 }
 
 pub struct Hid {
@@ -29,7 +33,10 @@ pub struct Hid {
 
 impl Hid {
     pub fn new(device: HidDevice) -> Self {
-        Hid { device, output_as_feature: false }
+        Hid {
+            device,
+            output_as_feature: false,
+        }
     }
 }
 
@@ -61,5 +68,52 @@ impl Transport for Hid {
         let mut buf = [0u8; 256];
         let n = self.device.read_timeout(&mut buf, 0)?;
         Ok((n > 0).then(|| buf[..n].to_vec()))
+    }
+}
+
+#[cfg(windows)]
+pub(crate) struct PausableHid {
+    path: std::ffi::CString,
+    io: Option<Hid>,
+}
+
+#[cfg(windows)]
+impl PausableHid {
+    pub(crate) fn new(device: HidDevice, path: std::ffi::CString) -> Self {
+        Self {
+            path,
+            io: Some(Hid::new(device)),
+        }
+    }
+
+    fn io(&mut self) -> Result<&mut Hid, TransportError> {
+        self.io
+            .as_mut()
+            .ok_or_else(|| TransportError("The headset USB connection is paused.".into()))
+    }
+}
+
+#[cfg(windows)]
+impl Transport for PausableHid {
+    fn send(&mut self, r: &Report) -> Result<(), TransportError> {
+        self.io()?.send(r)
+    }
+
+    fn poll(&mut self) -> Result<Option<Vec<u8>>, TransportError> {
+        self.io()?.poll()
+    }
+
+    fn pause(&mut self) {
+        // Windows HIDAPI can leave an overlapped read pending after a zero
+        // timeout. Closing this handle cancels it before the hub can start.
+        self.io = None;
+    }
+
+    fn resume(&mut self) -> Result<(), TransportError> {
+        if self.io.is_none() {
+            let api = hidapi::HidApi::new()?;
+            self.io = Some(Hid::new(api.open_path(&self.path)?));
+        }
+        Ok(())
     }
 }

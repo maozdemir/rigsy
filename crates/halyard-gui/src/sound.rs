@@ -115,7 +115,7 @@ fn controls(ui: &mut Ui, prefs: &mut SoundPrefs) {
     row(ui, "Bass", |ui| {
         slider(ui, &mut prefs.bass, bass, -6.0..=6.0, " dB")
     });
-    ui.collapsing("Equalizer", |ui| {
+    ui.collapsing("Sound engine equaliser", |ui| {
         let mut gains = eq;
         for (band, gain) in gains.iter_mut().enumerate() {
             row(ui, &format!("Band {}", band + 1), |ui| {

@@ -62,6 +62,19 @@ in your apps (it may appear as **NGENUITY - Microphone Mix**).
 the setting to your active profile. Keep the Halyard window or `halyard run`
 open to apply sound processing.
 
+## Headset equaliser on Windows
+
+The Cloud III S Wireless stores its ten-band equaliser in the headset. It keeps
+working after Halyard closes and adds to any EQ from the sound engine. In the
+Headset tab, adjust the gains or choose **Flat**. Profiles without a headset
+equaliser setting leave the stored gains alone.
+
+Halyard briefly starts the installed NGENUITY hub after the gains settle. If
+the hub is already in use, close NGENUITY and press **Retry**. The CLI applies
+the active profile's headset EQ with `halyard sound equalizer <ten gains>` or
+`halyard sound equalizer flat`. Enter gains from −8 to +8 dB in order from
+32 Hz through 16 kHz. Use `--demo` to try it with a simulated headset.
+
 ## Try it without hardware
 
 ```bash

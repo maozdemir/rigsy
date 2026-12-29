@@ -108,3 +108,21 @@ and a healthy minute restores the retry budget.
 Halyard checks periodically for another owner and waits for that owner to
 release the engine. It also keeps its own process alive briefly after settings
 return to neutral so a slider crossing zero can reuse the connection.
+
+## Cloud III S Wireless headset equaliser
+
+On Windows, a changed `headset.equalizer` value starts a short Communication
+Hub session. Halyard checks for an existing hub or listener, starts the
+installed hub with `server` in a private kill-on-close job, and connects only
+to its child's loopback REQ listener on 6890–6898. The headset's USB worker
+closes its HID handle to release any pending read. It reopens the handle
+after the session and asks for fresh readings.
+
+After the `77 01 24` greeting, Halyard requests `DeviceList` and checks each
+base ID with `DeviceInformation`. It matches the connected headset's USB
+vendor and PID against the reported vendor and either product field. It sends
+one `OnboardEQConfiguration` to the matching 03F0:06BE or 03F0:02CC headset
+and checks `ErrMessage`. Each band
+contains the frequency and gain with filter type `NotSupported`. The four
+optional selectors are omitted. Missing profile values leave the headset
+alone. The tests use independent wire fixtures and a fake loopback peer.
