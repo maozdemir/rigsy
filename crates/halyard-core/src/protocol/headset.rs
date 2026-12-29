@@ -1,6 +1,6 @@
 //! Wireless headsets: battery, microphone and sidetone.
 //!
-//! Four families with the same ideas and different framing. A [`Setting`] is
+//! Five families with the same ideas and different framing. A [`Setting`] is
 //! something Halyard can change; a [`Reading`] is something it learned.
 
 use super::{Protocol, Report, ReportKind};
@@ -45,6 +45,9 @@ pub fn abilities(p: Protocol) -> Abilities {
         Protocol::CloudIII => Abilities {
             mute: true, sidetone: true, sidetone_volume: true, auto_off: true, voice_prompts: false,
         },
+        Protocol::CloudIIIS => Abilities {
+            mute: true, sidetone: true, sidetone_volume: false, auto_off: true, voice_prompts: true,
+        },
         Protocol::CloudAlpha => Abilities {
             mute: true, sidetone: true, sidetone_volume: true, auto_off: true, voice_prompts: true,
         },
@@ -72,6 +75,14 @@ fn cloud3(cmd: u8, value: u8) -> Vec<Report> {
     vec![Report::output(b).settle(20)]
 }
 
+/// `query` marks a question; without it the value is stored. The dongle can
+/// lock up when written to in bursts, hence the long pause.
+fn cloud3s(query: bool, cmd: u8, value: [u8; 2]) -> Vec<Report> {
+    let mut b = vec![0u8; 64];
+    b[..8].copy_from_slice(&[0x0c, 0x02, 0x03, query as u8, 0, cmd, value[0], value[1]]);
+    vec![Report::output(b).settle(50)]
+}
+
 fn alpha(cmd: u8, value: u8) -> Vec<Report> {
     let mut b = vec![0u8; 64];
     b[..4].copy_from_slice(&[0x21, 0xbb, cmd, value]);
@@ -87,6 +98,12 @@ pub fn set(p: Protocol, s: Setting) -> Vec<Report> {
         (Protocol::CloudIII, Setting::AutoOff(min)) => cloud3(2, min),
         (Protocol::CloudIII, Setting::MicMuted(on)) => cloud3(3, on as u8),
         (Protocol::CloudIII, Setting::SidetoneVolume(v)) => cloud3(5, v),
+        (Protocol::CloudIIIS, Setting::MicMuted(on)) => cloud3s(false, 0x01, [on as u8, 0]),
+        (Protocol::CloudIIIS, Setting::VoicePrompts(on)) => cloud3s(false, 0x0b, [on as u8, 0]),
+        (Protocol::CloudIIIS, Setting::Sidetone(on)) => cloud3s(false, 0x0d, [on as u8, 0]),
+        (Protocol::CloudIIIS, Setting::AutoOff(min)) => {
+            cloud3s(false, 0x4a, (u16::from(min) * 60).to_be_bytes())
+        }
         (Protocol::CloudAlpha, Setting::Sidetone(on)) => alpha(16, on as u8),
         (Protocol::CloudAlpha, Setting::SidetoneVolume(v)) => alpha(17, v),
         (Protocol::CloudAlpha, Setting::AutoOff(min)) => alpha(18, min),
@@ -102,6 +119,9 @@ pub fn ask_all(p: Protocol) -> Vec<Report> {
         Protocol::CloudII => [1u8, 2, 3, 26].iter().flat_map(|c| cloud2(*c, 0)).collect(),
         Protocol::CloudIII => {
             [130u8, 137, 138, 134, 132, 136, 133].iter().flat_map(|c| cloud3(*c, 0)).collect()
+        }
+        Protocol::CloudIIIS => {
+            [0x02u8, 0x06, 0x48, 0x04, 0x16, 0x4b, 0x14].iter().flat_map(|c| cloud3s(true, *c, [0, 0])).collect()
         }
         Protocol::CloudAlpha => {
             [3u8, 11, 12, 10, 8, 5, 6, 7, 9].iter().flat_map(|c| alpha(*c, 0)).collect()
@@ -151,6 +171,31 @@ pub fn decode(p: Protocol, m: &[u8]) -> Vec<Reading> {
             136 => vec![SidetoneVolume(*v)],
             _ => vec![],
         },
+        // An answer to a question; FF means the headset is not reachable.
+        (Protocol::CloudIIIS, [0x0c, _, _, _, _, cmd, v, rest @ ..]) if *v != 0xff => match cmd {
+            0x02 => vec![Linked(*v == 2)],
+            0x04 => vec![MicMuted(on(*v))],
+            0x06 => vec![Battery((*v).min(100))],
+            0x14 => vec![VoicePrompts(on(*v))],
+            0x16 => vec![Sidetone(on(*v))],
+            0x48 => vec![Charging(on(*v))],
+            0x4b => rest
+                .first()
+                .map(|lo| AutoOff((u16::from_be_bytes([*v, *lo]) / 60).min(255) as u8))
+                .into_iter()
+                .collect(),
+            _ => vec![],
+        },
+        // Something changed on the headset itself.
+        (Protocol::CloudIIIS, [0x0d, _, _, _, kind, v, ..]) => match kind {
+            1 => vec![Battery((*v).min(100))],
+            3 => vec![MicMuted(on(*v))],
+            5 => vec![Sidetone(on(*v))],
+            10 => vec![Charging(on(*v))],
+            12 => vec![Linked(on(*v))],
+            _ => vec![],
+        },
+        (Protocol::CloudIIIS, [0x05, keys, ..]) => vec![MicMuted(keys & 2 != 0)],
         (Protocol::CloudAlpha, [0x21, 0xbb, cmd, v, ..]) => match cmd {
             3 | 36 => vec![Linked(*v == 2)],
             11 | 37 => vec![Battery((*v).min(100))],
@@ -196,7 +241,7 @@ mod tests {
 
     #[test]
     fn declared_abilities_match_the_encoders() {
-        for p in [Protocol::CloudII, Protocol::CloudIII, Protocol::CloudAlpha, Protocol::CloudFlight] {
+        for p in [Protocol::CloudII, Protocol::CloudIII, Protocol::CloudIIIS, Protocol::CloudAlpha, Protocol::CloudFlight] {
             let a = abilities(p);
             let has = |s| !set(p, s).is_empty();
             assert_eq!(a.mute, has(Setting::MicMuted(true)));
@@ -204,6 +249,24 @@ mod tests {
             assert_eq!(a.sidetone_volume, has(Setting::SidetoneVolume(1)));
             assert_eq!(a.auto_off, has(Setting::AutoOff(1)));
             assert_eq!(a.voice_prompts, has(Setting::VoicePrompts(true)));
+        }
+    }
+
+    #[test]
+    fn cloud_iii_s() {
+        use Reading::*;
+        const P: Protocol = Protocol::CloudIIIS;
+        let sent = |s| set(P, s)[0].bytes[..9].to_vec();
+        assert_eq!(sent(Setting::MicMuted(true)), [0x0c, 2, 3, 0, 0, 0x01, 1, 0, 0]);
+        assert_eq!(sent(Setting::AutoOff(20)), [0x0c, 2, 3, 0, 0, 0x4a, 0x04, 0xb0, 0]);
+        assert_eq!(ask_all(P)[1].bytes[..7], [0x0c, 2, 3, 1, 0, 0x06, 0]);
+        assert_eq!(decode(P, &[0x0c, 2, 3, 1, 0, 0x06, 85, 0]), [Battery(85)]);
+        assert_eq!(decode(P, &[0x0c, 2, 3, 1, 0, 0x06, 0xff, 0]), []);
+        assert_eq!(decode(P, &[0x0c, 2, 3, 1, 0, 0x4b, 0x04, 0xb0]), [AutoOff(20)]);
+        assert_eq!(decode(P, &[0x0d, 0, 0, 0, 12, 1]), [Linked(true)]);
+        assert_eq!(decode(P, &[0x05, 0x02]), [MicMuted(true)]);
+        for r in ask_all(P) {
+            assert_eq!(Some(r.bytes[0]), P.command_report());
         }
     }
 
@@ -222,7 +285,7 @@ mod tests {
 
     #[test]
     fn short_or_odd_input_never_panics() {
-        for p in [Protocol::CloudII, Protocol::CloudIII, Protocol::CloudAlpha, Protocol::CloudFlight] {
+        for p in [Protocol::CloudII, Protocol::CloudIII, Protocol::CloudIIIS, Protocol::CloudAlpha, Protocol::CloudFlight] {
             for len in 0..10 {
                 for b in 0..=255u8 {
                     decode(p, &vec![b; len]);

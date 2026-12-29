@@ -204,6 +204,15 @@ pub static MODELS: &[Model] = &[
         layout: LayoutId::Headset,
     },
     Model {
+        slug: "cloud-iii-s-wireless",
+        name: "Cloud III S Wireless",
+        kind: Kind::Headset,
+        usb_ids: &[(VID_HP, 0x06be), (VID_HP, 0x02cc)],
+        ifaces: &[ANY],
+        protocol: Protocol::CloudIIIS,
+        layout: LayoutId::Headset,
+    },
+    Model {
         slug: "cloud-alpha-wireless",
         name: "Cloud Alpha Wireless",
         kind: Kind::Headset,

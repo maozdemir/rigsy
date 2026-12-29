@@ -30,6 +30,7 @@ What works depends on the model:
 | Pulsefire Dart (wired and wireless) | Lighting, DPI, polling rate, buttons, macros, on-board memory |
 | Pulsefire Haste, Surge, FPS Pro, Core, Raid | Lighting |
 | Alloy Origins, Origins Core, Origins 60, Origins 65, Elite 2 | Lighting |
+| Cloud III S Wireless | Battery, mute, sidetone, auto-off, voice prompts |
 | Cloud Alpha Wireless | Battery, mute, sidetone, auto-off, voice prompts |
 | Cloud III Wireless | Battery, mute, sidetone, auto-off |
 | Cloud II Wireless, Cloud Flight S | Battery, sidetone, auto-off |

@@ -68,9 +68,17 @@ Each event is a snapshot of what is held down, followed by a delay in units of
 
 ## Headsets
 
+Windows gives every HID collection its own path, and a report sent to the wrong
+one is refused. Halyard reads the report descriptors and opens the collection
+that declares the command report (the first byte of each request below).
+
+The Cloud III S answers with `0C … cmd value` and announces changes made on the
+headset with `0D 00 00 00 kind value`.
+
 | Family | Request | Settings (decimal) |
 | --- | --- | --- |
 | Cloud II Wireless, Flight S | an input-report read, then `06 00 02 00 9A 00 00 68 4A 8E 0A 00 00 00 BB cmd value` | 24 auto-off, 25 sidetone |
 | Cloud III Wireless | `66 cmd value` | 1 sidetone, 2 auto-off, 3 mute, 5 sidetone volume |
+| Cloud III S Wireless | `0C 02 03 q 00 cmd value`; `q` is 1 to ask, 0 to set | 1 mute, 11 voice prompts, 13 sidetone, 74 auto-off (seconds, two bytes, high first) |
 | Cloud Alpha Wireless | `21 BB cmd value` | 16 sidetone, 17 sidetone volume, 18 auto-off, 19 voice prompts, 21 mute |
 | Cloud Flight | `21 FF 05` | none; replies with cell voltage, which Halyard converts to a percentage |

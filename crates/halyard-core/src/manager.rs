@@ -24,7 +24,7 @@ use crate::{
     protocol::{
         dart::{self, Button, Macro, STAGES},
         headset::{self, Reading, Setting},
-        lighting, Protocol, Report,
+        declares_output, lighting, Protocol, Report,
     },
     sim::{Sim, DEMO_MODELS},
     transport::{Hid, Transport, TransportError},
@@ -476,11 +476,12 @@ impl Manager {
         let s = shared.clone();
         let scanner = thread::spawn(move || {
             let mut api = None;
+            let mut known = Speaks::new();
             loop {
                 match source {
                     Source::Demo => scan_demo(&s),
                     Source::Usb => {
-                        if let Err(e) = scan_usb(&s, &mut api) {
+                        if let Err(e) = scan_usb(&s, &mut api, &mut known) {
                             *s.problem.lock().unwrap() = Some(e.to_string());
                         }
                     }
@@ -589,18 +590,43 @@ fn matches(rule: &Iface, d: &DeviceInfo) -> bool {
         && rule.usage_page.is_none_or(|u| u == d.usage_page())
 }
 
+/// Which paths take a model's commands. Windows gives each HID collection a path
+/// of its own and refuses reports sent to the wrong one, so the descriptor has
+/// to say. Remembered, because finding out means opening the device.
+type Speaks = HashMap<CString, bool>;
+
+fn speaks(api: &HidApi, known: &mut Speaks, model: &Model, d: &DeviceInfo) -> bool {
+    let Some(id) = model.protocol.command_report() else {
+        return false;
+    };
+    if let Some(yes) = known.get(d.path()) {
+        return *yes;
+    }
+    let mut buf = [0u8; hidapi::MAX_REPORT_DESCRIPTOR_SIZE];
+    let Ok(n) = d.open_device(api).and_then(|dev| dev.get_report_descriptor(&mut buf)) else {
+        return false;
+    };
+    let yes = declares_output(&buf[..n], id);
+    known.insert(d.path().to_owned(), yes);
+    yes
+}
+
 /// Picks the paths to open for one model: every interface that satisfies the
 /// first rule that matches anything.
-fn pick<'a>(model: &Model, found: &[&'a DeviceInfo]) -> Vec<&'a DeviceInfo> {
+fn pick<'a>(
+    model: &Model,
+    found: &[&'a DeviceInfo],
+    mut speaks: impl FnMut(&DeviceInfo) -> bool,
+) -> Vec<&'a DeviceInfo> {
     for rule in model.ifaces {
         let mut hits: Vec<&DeviceInfo> = found.iter().copied().filter(|d| matches(rule, d)).collect();
         if hits.is_empty() {
             continue;
         }
         if rule.number.is_none() {
-            // Nothing pins the interface down: prefer a vendor-defined one, and
-            // keep one per physical unit.
-            hits.sort_by_key(|d| (d.usage_page() < 0xff00, d.interface_number()));
+            // Nothing pins the interface down: prefer the one that declares the
+            // command report, then a vendor-defined one; keep one per unit.
+            hits.sort_by_cached_key(|d| (!speaks(d), d.usage_page() < 0xff00, d.interface_number()));
             let mut seen = HashSet::new();
             hits.retain(|d| seen.insert((d.product_id(), d.serial_number().map(str::to_owned))));
         }
@@ -612,7 +638,7 @@ fn pick<'a>(model: &Model, found: &[&'a DeviceInfo]) -> Vec<&'a DeviceInfo> {
     Vec::new()
 }
 
-fn scan_usb(shared: &Shared, api: &mut Option<HidApi>) -> Result<(), hidapi::HidError> {
+fn scan_usb(shared: &Shared, api: &mut Option<HidApi>, known: &mut Speaks) -> Result<(), hidapi::HidError> {
     let api = match api {
         Some(a) => {
             a.refresh_devices()?;
@@ -637,9 +663,10 @@ fn scan_usb(shared: &Shared, api: &mut Option<HidApi>) -> Result<(), hidapi::Hid
     unknown.sort_by(|a, b| a.name.cmp(&b.name));
     *shared.unrecognised.lock().unwrap() = unknown;
 
+    known.retain(|path, _| api.device_list().any(|d| d.path() == path.as_c_str()));
     let present: Vec<(&'static Model, CString)> = by_model
         .values()
-        .flat_map(|(m, found)| pick(m, found).into_iter().map(|d| (*m, d.path().to_owned())))
+        .flat_map(|(m, found)| pick(m, found, |d| speaks(api, known, m, d)).into_iter().map(|d| (*m, d.path().to_owned())))
         .collect();
 
     // Drop what was unplugged or stopped answering; blocked devices are tried

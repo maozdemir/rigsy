@@ -19,7 +19,11 @@ pub fn frame(protocol: Protocol, layout: &Layout, frame: &[Rgb]) -> Vec<Report> 
         Protocol::LegacyMouse => legacy_mouse(&slots),
         Protocol::Microphone => microphone(&slots),
         Protocol::Dart => dart::live_colors(&slots),
-        Protocol::CloudII | Protocol::CloudIII | Protocol::CloudAlpha | Protocol::CloudFlight => {
+        Protocol::CloudII
+        | Protocol::CloudIII
+        | Protocol::CloudIIIS
+        | Protocol::CloudAlpha
+        | Protocol::CloudFlight => {
             Vec::new()
         }
     }
