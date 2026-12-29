@@ -3,7 +3,10 @@
 use std::{
     cell::Cell,
     panic::{catch_unwind, AssertUnwindSafe},
-    sync::{Arc, Mutex, MutexGuard, OnceLock},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, MutexGuard, OnceLock,
+    },
     time::{Duration, Instant},
 };
 
@@ -17,8 +20,9 @@ mod tests;
 
 pub const FREQUENCIES: [u16; 10] = [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
 const DEBOUNCE: Duration = Duration::from_secs(1);
-pub(crate) const HUB_WAIT: Duration = Duration::from_secs(30);
-const SHUTDOWN_BUDGET: Duration = Duration::from_millis(2500);
+const HUB_WAIT: Duration = Duration::from_secs(30);
+pub(crate) const HUB_POLL: Duration = Duration::from_millis(250);
+const SHUTDOWN_BUDGET: Duration = Duration::from_secs(2);
 pub const WAKE_MESSAGE: &str = "Turn on the headset to apply this.";
 
 pub(crate) fn validate(gains: [f32; 10]) -> Result<(), String> {
@@ -44,6 +48,8 @@ pub(crate) struct Control {
     pending: Arc<Mutex<Pending>>,
     shutdown: Arc<OnceLock<Instant>>,
     stopped: OnceLock<Instant>,
+    disabled: OnceLock<String>,
+    link_confirmed: AtomicBool,
     scan_gate: Arc<Mutex<()>>,
 }
 
@@ -60,6 +66,8 @@ impl Control {
             pending,
             shutdown,
             stopped: OnceLock::new(),
+            disabled: OnceLock::new(),
+            link_confirmed: AtomicBool::new(false),
             scan_gate,
         }
     }
@@ -72,9 +80,28 @@ impl Control {
         self.pending.lock().unwrap().retry(Instant::now());
     }
 
-    pub(crate) fn snapshot(&self, ready: bool) -> (Status, Option<[f32; 10]>) {
+    pub(crate) fn snapshot(&self) -> (Status, Option<[f32; 10]>) {
         let state = self.pending.lock().unwrap();
-        (state.status(ready), state.last_saved)
+        if let Some(why) = self.disabled.get() {
+            return (Status::Failed(why.clone()), state.last_saved);
+        }
+        (state.status(self.link_confirmed()), state.last_saved)
+    }
+
+    pub(crate) fn set_link_confirmed(&self, confirmed: bool) {
+        self.link_confirmed.store(confirmed, Ordering::Relaxed);
+    }
+
+    pub(crate) fn link_confirmed(&self) -> bool {
+        self.link_confirmed.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn disable(&self, why: String) {
+        let _ = self.disabled.set(format!("Headset equaliser disabled. {why}"));
+    }
+
+    pub(crate) fn disabled(&self) -> bool {
+        self.disabled.get().is_some()
     }
 
     pub(crate) fn stop(&self) {
@@ -102,8 +129,8 @@ impl Control {
         !self.cancelled() && self.pending.lock().unwrap().due(now)
     }
 
-    pub(crate) fn awaiting_write(&self) -> bool {
-        self.pending.lock().unwrap().awaiting_write()
+    pub(crate) fn hub_acquired(&self) {
+        self.pending.lock().unwrap().hub_wait = None;
     }
 
     pub(crate) fn wait_for_hub(&self, now: Instant) {

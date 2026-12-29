@@ -211,12 +211,13 @@ fn main() -> Result<()> {
         Command::Profile(ProfileCmd::Use { name }) => {
             let p = store.load(&name)?;
             activate(&store, &p)?;
+            let deadline = sound::headset_deadline();
             let m = connect();
             m.apply(&p);
             drain(&m);
             say!("{} is now active.", p.name);
             note_live(&p);
-            sound::wait_for_profile(&m, &p)?;
+            sound::wait_for_profile(&m, &p, deadline)?;
         }
         Command::Profile(ProfileCmd::Export { name, file }) => {
             profile::write(&file, &store.load(&name)?)?;

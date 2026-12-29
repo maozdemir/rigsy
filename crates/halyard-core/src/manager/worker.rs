@@ -1,5 +1,5 @@
 use super::*;
-use crate::headset_eq::{HubLock, IdleHubLock, Job};
+use crate::headset_eq::{HUB_POLL, HubLock, IdleHubLock, Job};
 
 enum EqualizerTick {
     Continue,
@@ -17,6 +17,9 @@ pub(super) struct Worker {
     epoch: Instant,
     last_sent: Vec<Rgb>,
     last_frame_at: Option<Instant>,
+    next_hub_check: Instant,
+    busy_checks: u8,
+    paused: bool,
 }
 
 impl Worker {
@@ -34,6 +37,9 @@ impl Worker {
             epoch: Instant::now(),
             last_sent: Vec::new(),
             last_frame_at: None,
+            next_hub_check: Instant::now(),
+            busy_checks: 0,
+            paused: false,
         }
     }
 
@@ -45,13 +51,15 @@ impl Worker {
     ) {
         let result = match eq {
             #[cfg(windows)]
-            Some(eq) if !simulated => headset_eq::WindowsHubLock::new()
-                .map_err(TransportError)
-                .and_then(|lock| {
-                    self.serve(rx, Some(eq), &lock, |gains, job| {
-                        crate::engine::hub::apply(eq.usb, gains, job)
-                    })
+            Some(eq) if !simulated => match headset_eq::WindowsHubLock::new() {
+                Ok(lock) => self.serve(rx, Some(eq), &lock, |gains, job| {
+                    crate::engine::hub::apply(eq.usb, gains, job)
                 }),
+                Err(why) => {
+                    eq.disable(why);
+                    self.serve(rx, Some(eq), &IdleHubLock, |_, _| unreachable!())
+                }
+            },
             _ => self.serve(rx, eq, &IdleHubLock, |_, _| {
                 if simulated {
                     Ok(())
@@ -61,6 +69,9 @@ impl Worker {
             }),
         };
         if let Err(e) = result {
+            if let Some(eq) = eq {
+                eq.set_link_confirmed(false);
+            }
             self.status.write().unwrap().link = Link::Failed(e.to_string());
         }
     }
@@ -69,7 +80,6 @@ impl Worker {
         &mut self,
         eq: &headset_eq::Control,
         lock: &impl HubLock,
-        paused: &mut bool,
         rx: &Receiver<Cmd>,
         job: &mut impl FnMut([f32; 10], &Job<'_>) -> Result<(), String>,
     ) -> Result<EqualizerTick, TransportError> {
@@ -77,53 +87,9 @@ impl Worker {
         if eq.shutdown_deadline().is_some_and(|until| now >= until) {
             return Ok(EqualizerTick::Stop);
         }
-        let ready = self.status.read().unwrap().link == Link::Ready;
-        let Some(_lease) = lock.try_acquire().map_err(TransportError)? else {
-            if !*paused {
-                self.io.pause();
-                *paused = true;
-            }
-            if ready && !eq.cancelled() {
-                eq.wait_for_hub(now);
-            }
-            return Ok(EqualizerTick::Paused);
-        };
-        let due = !*paused && ready && eq.due(now);
-        let mut outcome = EqualizerTick::Continue;
-        if due || *paused {
-            // Both hub work and reopening HID must exclude scanner probes.
-            let Some(_gate) = eq.try_scan_gate() else {
-                return Ok(if *paused {
-                    EqualizerTick::Paused
-                } else {
-                    EqualizerTick::Continue
-                });
-            };
-            if due && !*paused {
-                self.listen()?;
-            }
-            if due && self.status.read().unwrap().link == Link::Ready {
-                eq.run_due(now, |gains, context| {
-                    if !*paused {
-                        self.io.pause();
-                        *paused = true;
-                    }
-                    job(gains, context)
-                });
-            }
-            if *paused {
-                self.io.resume()?;
-                *paused = false;
-                if !eq.cancelled() && eq.awaiting_write() {
-                    // A pending write needs a current link reading after a
-                    // pause. The regular poll below will query it immediately.
-                    self.note(Reading::Linked(false));
-                }
-                outcome = EqualizerTick::Resumed;
-            }
-        }
+        let outcome = self.check_hub(eq, lock, now, job)?;
         if let Some(deadline) = eq.shutdown_deadline() {
-            while Instant::now() < deadline {
+            while !self.paused && Instant::now() < deadline {
                 let Ok(cmd) = rx.try_recv() else { break };
                 if !self.handle_command(cmd, rx)? {
                     break;
@@ -132,6 +98,80 @@ impl Worker {
             return Ok(EqualizerTick::Stop);
         }
         Ok(outcome)
+    }
+
+    fn check_hub(
+        &mut self,
+        eq: &headset_eq::Control,
+        lock: &impl HubLock,
+        now: Instant,
+        job: &mut impl FnMut([f32; 10], &Job<'_>) -> Result<(), String>,
+    ) -> Result<EqualizerTick, TransportError> {
+        let disabled = eq.disabled();
+        let pending = !disabled && eq.link_confirmed() && eq.due(now);
+        let due = pending && !self.paused;
+        let check = now >= self.next_hub_check;
+        let unchanged = if self.paused {
+            EqualizerTick::Paused
+        } else {
+            EqualizerTick::Continue
+        };
+        if !(due || check && !disabled || self.paused && disabled) {
+            return Ok(unchanged);
+        }
+        let Some(_gate) = eq.try_scan_gate() else {
+            return Ok(unchanged);
+        };
+        if check {
+            self.next_hub_check = now + HUB_POLL;
+        }
+        if !eq.disabled() {
+            match lock.try_acquire() {
+                Ok(Some(lease)) => {
+                    // Keep ownership only if this is a job, releasing idle probes here.
+                    let lease = due.then_some(lease);
+                    eq.hub_acquired();
+                    self.busy_checks = 0;
+                    if due {
+                        self.listen(Some(eq))?;
+                        if eq.link_confirmed() {
+                            eq.run_due(now, |gains, context| {
+                                self.io.pause();
+                                self.paused = true;
+                                job(gains, context)
+                            });
+                        }
+                    }
+                    drop(lease);
+                }
+                Ok(None) => {
+                    if check {
+                        self.busy_checks = (self.busy_checks + 1).min(2);
+                        if self.busy_checks == 2 && !self.paused {
+                            self.io.pause();
+                            self.paused = true;
+                        }
+                    }
+                    if pending {
+                        eq.wait_for_hub(now);
+                    }
+                    return Ok(if self.paused {
+                        EqualizerTick::Paused
+                    } else {
+                        EqualizerTick::Continue
+                    });
+                }
+                Err(why) => eq.disable(why),
+            }
+        }
+        if self.paused {
+            self.io.resume()?;
+            self.paused = false;
+            // Reopening requires a fresh reading before the next EQ write.
+            eq.set_link_confirmed(false);
+            return Ok(EqualizerTick::Resumed);
+        }
+        Ok(EqualizerTick::Continue)
     }
 
     pub(super) fn serve(
@@ -154,10 +194,9 @@ impl Worker {
         }
         let mut next_ask = Instant::now();
         let mut next_frame = Instant::now();
-        let mut paused = false;
         loop {
             if let Some(eq) = eq {
-                match self.equalizer_tick(eq, lock, &mut paused, &rx, &mut job)? {
+                match self.equalizer_tick(eq, lock, &rx, &mut job)? {
                     EqualizerTick::Continue => {}
                     EqualizerTick::Paused => {
                         thread::sleep(frame_time);
@@ -178,7 +217,7 @@ impl Worker {
                 Err(RecvTimeoutError::Timeout) => {
                     next_frame = Instant::now() + frame_time;
                     self.light()?;
-                    self.listen()?;
+                    self.listen(eq)?;
                     if Instant::now() >= next_ask {
                         next_ask = Instant::now() + ASK_EVERY;
                         let ask = if self.model.protocol == Protocol::Dart {
@@ -347,7 +386,7 @@ impl Worker {
         Ok(())
     }
 
-    fn listen(&mut self) -> Result<(), TransportError> {
+    fn listen(&mut self, eq: Option<&headset_eq::Control>) -> Result<(), TransportError> {
         // Bounded, so a chatty device cannot stall the lights.
         for _ in 0..32 {
             let Some(m) = self.io.poll()? else { break };
@@ -357,6 +396,9 @@ impl Worker {
                 }
             } else {
                 for r in headset::decode(self.model.protocol, &m) {
+                    if let (Some(eq), Reading::Linked(linked)) = (eq, r) {
+                        eq.set_link_confirmed(linked);
+                    }
                     self.note(r);
                 }
             }

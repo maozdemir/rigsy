@@ -73,13 +73,11 @@ impl Message {
         }
         let invalid = |_: Invalid| "Invalid headset hub reply.".to_string();
         let root = Table::root(bytes).map_err(invalid)?;
-        if let Some(why) = root.text(3).map_err(invalid)? {
+        if let Some(why) = root.text(3).map_err(invalid)?.filter(|why| !why.is_empty()) {
             if matches!(self, Self::DeviceInformation(_)) {
                 return Ok(Reply::DeviceUnavailable);
             }
-            if !why.is_empty() {
-                return Err(why.into());
-            }
+            return Err(why.into());
         }
         self.decode_payload(root).map_err(invalid)
     }

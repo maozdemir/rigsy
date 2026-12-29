@@ -1,11 +1,18 @@
 use std::{
     collections::BTreeMap,
     sync::atomic::{AtomicBool, Ordering},
+    time::Instant,
 };
 
 use halyard_core::{autoswitch, engine::Engine, headset_eq::Status};
 
 use super::*;
+
+const DEFERRED: &str = "The equaliser setting is saved and will be applied when Halyard runs with the headset on.";
+
+pub(super) fn headset_deadline() -> Instant {
+    Instant::now() + Duration::from_secs(5)
+}
 
 #[derive(Subcommand)]
 pub(super) enum SoundCmd {
@@ -51,14 +58,13 @@ pub(super) fn command(
                 say!("The setting applies when Halyard runs with this headset on Windows.");
                 return Ok(());
             }
+            let deadline = headset_deadline();
             let m = connect();
             if let Some(d) = m.devices().into_iter().find(|d| d.id == engine::DEVICE) {
                 d.set_headset_equalizer(Some(gains));
-                wait_for_headset(&m, &d)?;
-            } else if !m.ready() {
-                bail!("Timed out waiting for another Halyard to finish with the headset hub.");
+                wait_for_headset(&m, &d, deadline)?;
             } else {
-                say!("Connect the Cloud III S Wireless and open Halyard or use `halyard run` to apply it.");
+                say!("{DEFERRED}");
             }
         }
         None => {
@@ -89,37 +95,53 @@ fn parse_gains(values: &[String]) -> Result<[f32; 10]> {
     Ok(gains)
 }
 
-pub(super) fn wait_for_profile(m: &Manager, profile: &Profile) -> Result<()> {
-    for d in m.devices() {
-        if d.headset_equalizer().is_some()
-            && profile
-                .devices
-                .get(&d.id)
-                .and_then(|c| c.headset.as_ref())
-                .is_some_and(|h| h.equalizer.is_some())
-        {
-            wait_for_headset(m, &d)?;
+pub(super) fn wait_for_profile(m: &Manager, profile: &Profile, deadline: Instant) -> Result<()> {
+    let devices = m.devices();
+    for (id, config) in &profile.devices {
+        if config.headset.as_ref().is_some_and(|h| h.equalizer.is_some()) {
+            if let Some(d) = devices.iter().find(|d| d.id == *id && d.headset_equalizer().is_some()) {
+                wait_for_headset(m, d, deadline)?;
+            } else {
+                say!("{DEFERRED}");
+            }
         }
     }
     Ok(())
 }
 
-fn wait_for_headset(m: &Manager, d: &Arc<Device>) -> Result<()> {
-    let mut waiting_for_headset = false;
-    loop {
+fn wait_for_headset(m: &Manager, d: &Arc<Device>, deadline: Instant) -> Result<()> {
+    wait_for_equalizer(|| {
         if let Link::Blocked(why) | Link::Failed(why) = d.status().link {
             bail!("The headset equaliser could not be applied. {why}");
         }
         if !m.devices().iter().any(|current| Arc::ptr_eq(current, d)) {
             bail!("The headset disconnected before the equaliser was applied.");
         }
-        match d.headset_equalizer().map(|(status, _)| status) {
+        Ok(d.headset_equalizer().map(|(status, _)| status))
+    }, saved_message(d), deadline)
+}
+
+fn wait_for_equalizer(
+    mut poll: impl FnMut() -> Result<Option<Status>>,
+    saved: &str,
+    deadline: Instant,
+) -> Result<()> {
+    let mut waiting_for_headset = false;
+    loop {
+        let mut delay = Duration::from_millis(50);
+        match poll()? {
             Some(Status::Saved) => {
-                say!("{}", saved_message(d));
+                say!("{saved}");
                 return Ok(());
             }
             Some(Status::Failed(why)) => bail!("{why}"),
             Some(Status::WaitingForHeadset) => {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    say!("{DEFERRED}");
+                    return Ok(());
+                }
+                delay = delay.min(remaining);
                 if !waiting_for_headset {
                     say!("{}", halyard_core::headset_eq::WAKE_MESSAGE);
                     waiting_for_headset = true;
@@ -128,7 +150,7 @@ fn wait_for_headset(m: &Manager, d: &Arc<Device>) -> Result<()> {
             Some(Status::Applying) => waiting_for_headset = false,
             _ => bail!("The headset equaliser is unavailable."),
         }
-        thread::sleep(Duration::from_millis(50));
+        thread::sleep(delay);
     }
 }
 
@@ -222,4 +244,24 @@ fn report_equalizers(m: &Manager, previous: &mut BTreeMap<String, Status>) {
         }
     }
     *previous = current;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unconfirmed_headset_defers_successfully() {
+        let mut polls = 0;
+        let result = wait_for_equalizer(
+            || {
+                polls += 1;
+                anyhow::ensure!(polls <= 4, "wait did not expire");
+                Ok(Some(Status::WaitingForHeadset))
+            },
+            "Saved in the simulated headset.",
+            Instant::now() + Duration::from_millis(75),
+        );
+        assert!(result.is_ok(), "{result:?}");
+    }
 }

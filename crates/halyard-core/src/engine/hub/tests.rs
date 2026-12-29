@@ -53,11 +53,18 @@ fn devices(ids: &[u64]) -> Vec<u8> {
 }
 
 fn information(id: u64, vendor: &str, primary: &str, wireless: &str) -> Vec<u8> {
+    information_reply(id, vendor, primary, wireless, None)
+}
+
+fn information_reply(
+    id: u64, vendor: &str, primary: &str, wireless: &str, error: Option<&str>,
+) -> Vec<u8> {
     use super::super::wire::table;
     let mut b = flatbuffers::FlatBufferBuilder::new();
     let vendor = b.create_string(vendor);
     let primary = b.create_string(primary);
     let wireless = b.create_string(wireless);
+    let error = error.map(|s| b.create_string(s));
     let data = table(&mut b, |b| {
         b.push_slot_always(20, vendor);
         b.push_slot_always(26, primary);
@@ -71,9 +78,24 @@ fn information(id: u64, vendor: &str, primary: &str, wireless: &str) -> Vec<u8> 
         b.push_slot(4, id, 0);
         b.push_slot(6, 1u8, 0);
         b.push_slot_always(8, wrapper);
+        if let Some(error) = error {
+            b.push_slot_always(10, error);
+        }
     });
     b.finish(root, None);
     b.finished_data().to_vec()
+}
+
+#[test]
+fn empty_error_is_success_in_device_information() {
+    let reply = information_reply(42, "03f0", "02cc", "ffff", Some(""));
+    assert_eq!(
+        Message::DeviceInformation(42).decode(&reply),
+        Ok(Reply::Device {
+            vendor: Some(0x03f0),
+            products: [Some(0x02cc), Some(0xffff)],
+        })
+    );
 }
 
 #[test]

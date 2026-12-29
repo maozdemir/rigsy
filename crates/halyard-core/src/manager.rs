@@ -140,7 +140,7 @@ impl Device {
 
     /// The pending write status and the last value accepted by the hub.
     pub fn headset_equalizer(&self) -> Option<(headset_eq::Status, Option<[f32; 10]>)> {
-        self.equalizer.as_ref().map(|eq| eq.snapshot(self.status.read().unwrap().link == Link::Ready))
+        self.equalizer.as_deref().map(headset_eq::Control::snapshot)
     }
 
     pub fn set_headset_equalizer(&self, gains: Option<[f32; 10]>) {
@@ -182,8 +182,7 @@ impl Device {
         let simulated = path.starts_with("sim:");
         let (status, worker) = match link {
             Ok(io) => {
-                let link = if equalizer.is_some() && !simulated { Link::Asleep } else { Link::Ready };
-                let status = Arc::new(RwLock::new(Status::new(link)));
+                let status = Arc::new(RwLock::new(Status::new(Link::Ready)));
                 let w = Worker::new(model, io, status.clone());
                 let eq = equalizer.clone();
                 (status, thread::spawn(move || w.run(rx, eq.as_deref(), simulated)))
@@ -285,8 +284,7 @@ impl Manager {
 
     /// Waits for the first scan, and for devices to answer their first query.
     pub fn settle(&self) {
-        let scan_deadline = Instant::now() + headset_eq::HUB_WAIT;
-        while !self.ready() && self.shared.shutdown.get().is_none() && Instant::now() < scan_deadline {
+        while !self.ready() {
             thread::sleep(Duration::from_millis(10));
         }
         thread::sleep(Duration::from_millis(100));
@@ -436,12 +434,6 @@ fn pick<'a>(
 
 fn scan_usb(shared: &Shared, api: &mut Option<HidApi>, known: &mut Speaks) -> Result<bool, TransportError> {
     let Ok(scan) = shared.scan_gate.try_lock() else { return Ok(false) };
-    #[cfg(windows)]
-    let hub = headset_eq::WindowsHubLock::new().map_err(TransportError)?;
-    #[cfg(windows)]
-    let Some(lease) = headset_eq::HubLock::try_acquire(&hub).map_err(TransportError)? else {
-        return Ok(false);
-    };
     let api = match api {
         Some(a) => {
             a.refresh_devices()?;
@@ -467,8 +459,31 @@ fn scan_usb(shared: &Shared, api: &mut Option<HidApi>, known: &mut Speaks) -> Re
     *shared.unrecognised.lock().unwrap() = unknown;
 
     known.retain(|path, _| api.device_list().any(|d| d.path() == path.as_c_str()));
+    #[cfg(windows)]
+    let hub = by_model.contains_key(crate::engine::DEVICE).then(headset_eq::WindowsHubLock::new);
+    #[cfg(windows)]
+    let mut hub_error = None;
+    #[cfg(windows)]
+    let mut headset_busy_now = || {
+        let Some(hub) = &hub else { return false };
+        let busy = hub.as_ref().map_err(Clone::clone).and_then(|lock| {
+            headset_eq::HubLock::try_acquire(lock).map(|lease| lease.is_none())
+        });
+        match busy {
+            Ok(busy) => busy,
+            Err(why) => {
+                hub_error = Some(why);
+                false
+            }
+        }
+    };
+    #[cfg(windows)]
+    let headset_busy = headset_busy_now();
+    #[cfg(not(windows))]
+    let headset_busy = false;
     let present: Vec<_> = by_model
         .values()
+        .filter(|(m, _)| !headset_busy || m.slug != crate::engine::DEVICE)
         .flat_map(|(m, found)| pick(m, found, |d| speaks(api, known, m, d)).into_iter()
             .map(|d| (*m, d.path().to_owned(), (d.vendor_id(), d.product_id()))))
         .collect();
@@ -480,7 +495,9 @@ fn scan_usb(shared: &Shared, api: &mut Option<HidApi>, known: &mut Speaks) -> Re
         let keep = |d: &Arc<Device>| {
             d.alive()
                 && !matches!(d.status().link, Link::Blocked(_))
-                && present.iter().any(|(_, p, _)| p.to_string_lossy() == d.path)
+                && (present.iter().any(|(_, p, _)| p.to_string_lossy() == d.path)
+                    || (headset_busy && d.model.slug == crate::engine::DEVICE
+                        && by_model[d.model.slug].1.iter().any(|info| info.path().to_string_lossy() == d.path)))
         };
         let (kept, gone) = devices.drain(..).partition(keep);
         *devices = kept;
@@ -489,6 +506,10 @@ fn scan_usb(shared: &Shared, api: &mut Option<HidApi>, known: &mut Speaks) -> Re
     for (model, path, usb) in present {
         let name = path.to_string_lossy().into_owned();
         if shared.devices.lock().unwrap().iter().any(|d| d.path == name) {
+            continue;
+        }
+        #[cfg(windows)]
+        if model.slug == crate::engine::DEVICE && headset_busy_now() {
             continue;
         }
         let link = api.open_path(&path).map(|dev| {
@@ -504,7 +525,13 @@ fn scan_usb(shared: &Shared, api: &mut Option<HidApi>, known: &mut Speaks) -> Re
         add(shared, model, name, usb, link);
     }
     #[cfg(windows)]
-    drop(lease);
+    if let Some(why) = hub_error {
+        for d in shared.devices.lock().unwrap().iter() {
+            if let Some(eq) = &d.equalizer {
+                eq.disable(why.clone());
+            }
+        }
+    }
     drop(scan);
     for d in gone {
         d.stop();

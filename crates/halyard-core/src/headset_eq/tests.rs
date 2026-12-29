@@ -1,6 +1,15 @@
 use super::*;
 
 #[test]
+fn shutdown_deadline_is_two_seconds_from_shutdown_start() {
+    let shutdown = Arc::new(OnceLock::new());
+    let eq = Control::new((0, 0), shutdown.clone(), Default::default(), Default::default());
+    let now = Instant::now();
+    shutdown.set(now).unwrap();
+    assert_eq!(eq.shutdown_deadline(), Some(now + Duration::from_secs(2)));
+}
+
+#[test]
 fn waits_for_a_full_second_of_quiet_and_skips_unchanged_values() {
     let mut state = Pending::default();
     let start = Instant::now();
@@ -49,6 +58,7 @@ fn an_unacknowledged_write_invalidates_the_saved_value_even_if_superseded() {
     );
     let old = [1.0; 10];
     let replacement = [2.0; 10];
+    control.set_link_confirmed(true);
     control.set(Some(old));
     assert!(control.run_due(Instant::now() + DEBOUNCE, |_, _| Ok(())));
     control.set(Some(replacement));
@@ -58,12 +68,12 @@ fn an_unacknowledged_write_invalidates_the_saved_value_even_if_superseded() {
         control.set(Some(old));
         Err("acknowledgement timed out".into())
     }));
-    assert_eq!(control.snapshot(true), (Status::Applying, None));
+    assert_eq!(control.snapshot(), (Status::Applying, None));
     assert!(control.run_due(Instant::now() + DEBOUNCE, |gains, _| {
         assert_eq!(gains, old);
         Ok(())
     }));
-    assert_eq!(control.snapshot(true), (Status::Saved, Some(old)));
+    assert_eq!(control.snapshot(), (Status::Saved, Some(old)));
 }
 
 #[test]
