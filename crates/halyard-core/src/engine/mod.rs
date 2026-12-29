@@ -77,7 +77,7 @@ struct Endpoints {
 trait Launcher {
     fn available(&self) -> Result<(), String>;
     fn in_use(&self) -> Result<bool, String>;
-    fn endpoints(&self) -> Result<Endpoints, String>;
+    fn endpoints(&mut self) -> Result<Endpoints, String>;
     fn launch(&mut self) -> Result<Box<dyn Child>, String>;
 }
 
@@ -87,7 +87,7 @@ trait Child {
     fn competing(&self) -> Result<bool, String> {
         Ok(false)
     }
-    fn finish(&mut self);
+    fn finish(&mut self, shutdown: &AtomicBool);
 }
 
 trait Transport {
@@ -116,13 +116,13 @@ fn check_shutdown(shutdown: &AtomicBool) -> io::Result<()> {
     Ok(())
 }
 
-fn launcher(demo: bool) -> Box<dyn Launcher> {
+fn launcher(demo: bool, _worker: bool) -> Box<dyn Launcher> {
     if demo {
         return Box::new(Demo);
     }
     #[cfg(windows)]
     {
-        Box::new(process::Windows::new())
+        Box::new(process::Windows::new(_worker))
     }
     #[cfg(not(windows))]
     {
@@ -132,7 +132,7 @@ fn launcher(demo: bool) -> Box<dyn Launcher> {
 
 /// Reads installation and ownership status without starting or contacting an engine.
 pub fn idle_state(demo: bool) -> State {
-    let launch = launcher(demo);
+    let launch = launcher(demo, false);
     if let Err(why) = launch.available() {
         return State::Unavailable(why.into());
     }
@@ -160,7 +160,7 @@ impl Engine {
         let thread = thread::Builder::new()
             .name("sound-engine".into())
             .spawn(move || {
-                let mut worker = Worker::new(launcher(demo), stopping, Instant::now);
+                let mut worker = Worker::new(launcher(demo, true), stopping, Instant::now);
                 worker.shared = Some(shared);
                 worker.run(&prefs);
             });
@@ -226,7 +226,7 @@ impl Launcher for Box<dyn Launcher> {
     fn in_use(&self) -> Result<bool, String> {
         (**self).in_use()
     }
-    fn endpoints(&self) -> Result<Endpoints, String> {
+    fn endpoints(&mut self) -> Result<Endpoints, String> {
         (**self).endpoints()
     }
     fn launch(&mut self) -> Result<Box<dyn Child>, String> {
@@ -243,7 +243,7 @@ impl Launcher for Demo {
     fn in_use(&self) -> Result<bool, String> {
         Ok(false)
     }
-    fn endpoints(&self) -> Result<Endpoints, String> {
+    fn endpoints(&mut self) -> Result<Endpoints, String> {
         Ok(Endpoints {
             output: Some("Demo output".into()),
             input: Some("Demo microphone".into()),
@@ -262,7 +262,7 @@ impl Child for Demo {
     fn exited(&mut self) -> Result<bool, String> {
         Ok(false)
     }
-    fn finish(&mut self) {}
+    fn finish(&mut self, _shutdown: &AtomicBool) {}
 }
 
 impl Transport for Demo {
@@ -288,7 +288,7 @@ impl Launcher for Unsupported {
     fn in_use(&self) -> Result<bool, String> {
         Ok(false)
     }
-    fn endpoints(&self) -> Result<Endpoints, String> {
+    fn endpoints(&mut self) -> Result<Endpoints, String> {
         Err("The sound engine needs Windows.".into())
     }
     fn launch(&mut self) -> Result<Box<dyn Child>, String> {

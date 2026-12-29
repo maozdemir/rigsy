@@ -162,6 +162,58 @@ fn queued_updates_coalesce_and_shutdown_discards_them() {
 }
 
 #[test]
+fn dropping_engine_sets_shutdown_and_discards_queued_changes() {
+    let fake = FakeLink::default();
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let stopping = shutdown.clone();
+    let link = fake.clone();
+    let (desired, prefs) = mpsc::channel();
+    let (ready, started) = mpsc::channel();
+    let thread = thread::spawn(move || {
+        let mut worker = Worker::new(link, stopping.clone(), Instant::now);
+        worker.set(bass(2.0));
+        ready.send(()).unwrap();
+        let until = Instant::now() + Duration::from_secs(2);
+        while !stopping.load(Ordering::Acquire) && Instant::now() < until {
+            thread::sleep(Duration::from_millis(1));
+        }
+        worker.run(&prefs);
+    });
+    let engine = Engine {
+        desired,
+        status: Arc::new(Mutex::new(Status::new(State::Off))),
+        thread: Some(thread),
+        shutdown: shutdown.clone(),
+    };
+    started.recv().unwrap();
+    engine.desired.send(bass(4.0)).unwrap();
+    let dropping = Instant::now();
+    drop(engine);
+    assert!(dropping.elapsed() < Duration::from_secs(3));
+    assert!(shutdown.load(Ordering::Acquire));
+    assert!(called(&fake, Request::Bass(2.0)));
+    assert!(!called(&fake, Request::Bass(4.0)));
+    assert!(called(&fake, Request::Stop));
+}
+
+#[test]
+fn failed_link_checks_ownership_before_the_scheduled_scan() {
+    let fake = FakeLink::default();
+    let mut worker = TestWorker::new(fake.clone());
+    let now = Instant::now();
+    worker.set(bass(2.0), now);
+    {
+        let mut fake = fake.lock().unwrap();
+        fake.events.clear();
+        fake.broken = true;
+        fake.busy = true;
+    }
+    worker.tick(now + Duration::from_secs(2));
+    assert!(called(&fake, Request::Version));
+    assert_eq!(worker.status.state, State::InUse);
+}
+
+#[test]
 fn immediate_restart_after_stop_sees_no_previous_child() {
     let fake = FakeLink::default();
     let mut worker = TestWorker::new(fake.clone());
@@ -224,8 +276,12 @@ fn start_and_device_commands_get_the_long_reply_timeout() {
 }
 
 #[test]
-fn start_and_output_rejections_stop_the_child() {
-    for rejected in [Request::Start, Request::Output("Speakers".into())] {
+fn required_startup_rejections_stop_the_child() {
+    for rejected in [
+        Request::Start,
+        Request::PlaybackMode,
+        Request::Output("Speakers".into()),
+    ] {
         let fake = FakeLink::default();
         fake.lock().unwrap().rejected = Some(rejected);
         let mut worker = TestWorker::new(fake.clone());

@@ -27,6 +27,7 @@ pub(super) struct Worker<L> {
     pub(super) shared: Option<Arc<Mutex<Status>>>,
     check_at: Option<Instant>,
     stop_at: Option<Instant>,
+    ownership_at: Option<Instant>,
     healthy_since: Option<Instant>,
     restarts: usize,
 }
@@ -54,6 +55,7 @@ impl<L: Launcher> Worker<L> {
             shared: None,
             check_at: None,
             stop_at: None,
+            ownership_at: None,
             healthy_since: None,
             restarts: 0,
         }
@@ -67,6 +69,7 @@ impl<L: Launcher> Worker<L> {
                 .check_at
                 .into_iter()
                 .chain(self.stop_at)
+                .chain(self.ownership_at)
                 .min()
                 .map_or(Duration::from_secs(3600), |at| {
                     at.saturating_duration_since(now)
@@ -198,7 +201,8 @@ impl<L: Launcher> Worker<L> {
             return Err("Another process is using the sound engine.".into());
         }
         self.required(Request::Start)?;
-        self.setting(Request::PlaybackMode, "playback mode")?;
+        self.ownership_at = Some((self.clock)() + OWNERSHIP_POLL);
+        self.required(Request::PlaybackMode)?;
         self.assign_output(output)?;
         self.apply_settings()?;
         self.version().map(Some)
@@ -226,8 +230,18 @@ impl<L: Launcher> Worker<L> {
             | Request::Input(_) => Duration::from_secs(15),
             _ => TIMEOUT,
         };
-        let mut check = || check_child(&self.shutdown, &mut self.child);
-        check().map_err(|e| e.to_string())?;
+        check_child(&self.shutdown, &mut self.child).map_err(|e| e.to_string())?;
+        let mut grace_until = None;
+        let mut check = || {
+            // Let an in-flight exchange complete so the REQ socket can carry Stop.
+            let now = Instant::now();
+            if self.shutdown.load(Ordering::Acquire)
+                && now >= *grace_until.get_or_insert(now + Duration::from_millis(300))
+            {
+                check_shutdown(&self.shutdown)?;
+            }
+            check_process(&mut self.child)
+        };
         self.transport
             .as_mut()
             .ok_or("Sound engine is disconnected.")?
@@ -315,21 +329,33 @@ impl<L: Launcher> Worker<L> {
             );
         }
         if let Some(mut child) = self.child.take() {
-            child.finish();
+            child.finish(&self.shutdown);
         }
         self.settings.clear();
         self.status.rejected_settings.clear();
         self.status.mic_waiting = false;
         self.healthy_since = None;
         self.stop_at = None;
+        self.ownership_at = None;
     }
 
     fn failed(&mut self, reason: String) {
+        let competing = !self.shutdown.load(Ordering::Acquire)
+            && matches!(
+                self.child
+                    .as_ref()
+                    .map_or_else(|| self.launcher.in_use(), |child| child.competing(),),
+                Ok(true)
+            );
+        self.fail_after_ownership_check(reason, competing);
+    }
+
+    fn fail_after_ownership_check(&mut self, reason: String, competing: bool) {
         self.stop();
         if check_shutdown(&self.shutdown).is_err() {
             return;
         }
-        if matches!(self.launcher.in_use(), Ok(true)) {
+        if competing {
             self.state(State::InUse, Some(OWNERSHIP_POLL));
         } else if self.desired.active() {
             self.state(
@@ -351,7 +377,24 @@ impl<L: Launcher> Worker<L> {
             self.stop();
             self.restarts = 0;
             self.state(State::Off, None);
-        } else if self.check_at.is_some_and(|at| now >= at) {
+            return;
+        }
+        if self.ownership_at.is_some_and(|at| now >= at) {
+            let ownership = self.child.as_ref().expect("running child").competing();
+            match ownership {
+                Ok(true) => {
+                    self.stop();
+                    self.state(State::InUse, Some(OWNERSHIP_POLL));
+                    return;
+                }
+                Ok(false) => self.ownership_at = Some((self.clock)() + OWNERSHIP_POLL),
+                Err(e) => {
+                    self.fail_after_ownership_check(e, false);
+                    return;
+                }
+            }
+        }
+        if self.check_at.is_some_and(|at| now >= at) {
             match self.status.state {
                 State::Running { .. } => {
                     if let Err(e) = self.health() {
@@ -368,12 +411,6 @@ impl<L: Launcher> Worker<L> {
     }
 
     fn health(&mut self) -> Result<(), String> {
-        let child = self.child.as_ref().ok_or("Sound engine did not start.")?;
-        if child.competing()? {
-            self.stop();
-            self.state(State::InUse, Some(OWNERSHIP_POLL));
-            return Ok(());
-        }
         let endpoints = self.launcher.endpoints()?;
         self.status.spatial_output = Some(endpoints.spatial);
         let Some(output) = endpoints.output.as_ref() else {
@@ -416,6 +453,10 @@ impl<L: Launcher> Worker<L> {
 
 fn check_child(shutdown: &AtomicBool, child: &mut Option<Box<dyn Child>>) -> io::Result<()> {
     check_shutdown(shutdown)?;
+    check_process(child)
+}
+
+fn check_process(child: &mut Option<Box<dyn Child>>) -> io::Result<()> {
     if child
         .as_mut()
         .ok_or_else(|| io::Error::other("Sound engine did not start."))?

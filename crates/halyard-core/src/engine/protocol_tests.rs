@@ -186,6 +186,102 @@ const GENERIC_OKAY: &[u8] = &[
     5, 0, 8, 0, 0, 0, 12, 0, 0, 0, 0, 1, 0, 0, 8, 0, 0, 0, 4, 0, 4, 0, 4, 0, 0, 0,
 ];
 
+const EQ_REQUEST: &[u8] = &[
+    12, 0, 0, 0, 8, 0, 12, 0, 4, 0, 8, 0, 8, 0, 0, 0, 1, 0, 0, 0, 16, 0, 0, 0, 12, 0, 12, 0, 4, 0,
+    5, 0, 8, 0, 6, 0, 12, 0, 0, 0, 31, 4, 1, 0, 12, 0, 0, 0, 8, 0, 12, 0, 4, 0, 8, 0, 8, 0, 0, 0,
+    10, 0, 0, 0, 4, 0, 0, 0, 10, 0, 0, 0, 0, 0, 0, 192, 0, 0, 128, 191, 0, 0, 0, 0, 0, 0, 0, 63, 0,
+    0, 128, 63, 0, 0, 0, 64, 0, 0, 64, 64, 0, 0, 128, 64, 0, 0, 160, 64, 0, 0, 192, 64,
+];
+const WIDTH_REQUEST: &[u8] = &[
+    12, 0, 0, 0, 8, 0, 12, 0, 4, 0, 8, 0, 8, 0, 0, 0, 1, 0, 0, 0, 16, 0, 0, 0, 12, 0, 12, 0, 4, 0,
+    5, 0, 8, 0, 6, 0, 12, 0, 0, 0, 55, 12, 1, 0, 12, 0, 0, 0, 8, 0, 12, 0, 4, 0, 8, 0, 8, 0, 0, 0,
+    0, 0, 128, 62, 0, 0, 64, 63,
+];
+const MIC_MODULE_REQUEST: &[u8] = &[
+    12, 0, 0, 0, 8, 0, 12, 0, 4, 0, 8, 0, 8, 0, 0, 0, 1, 0, 0, 0, 16, 0, 0, 0, 12, 0, 12, 0, 4, 0,
+    5, 0, 8, 0, 6, 0, 12, 0, 0, 0, 37, 5, 1, 0, 12, 0, 0, 0, 0, 0, 6, 0, 8, 0, 4, 0, 6, 0, 0, 0, 4,
+    0, 0, 0, 8, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0,
+];
+const BASS_REQUEST: &[u8] = &[
+    12, 0, 0, 0, 8, 0, 12, 0, 4, 0, 8, 0, 8, 0, 0, 0, 1, 0, 0, 0, 16, 0, 0, 0, 12, 0, 12, 0, 4, 0,
+    5, 0, 8, 0, 6, 0, 12, 0, 0, 0, 65, 16, 1, 0, 12, 0, 0, 0, 0, 0, 6, 0, 8, 0, 4, 0, 6, 0, 0, 0,
+    0, 0, 32, 192,
+];
+const ROOM_REQUEST: &[u8] = &[
+    12, 0, 0, 0, 8, 0, 12, 0, 4, 0, 8, 0, 8, 0, 0, 0, 1, 0, 0, 0, 16, 0, 0, 0, 12, 0, 12, 0, 4, 0,
+    5, 0, 8, 0, 6, 0, 12, 0, 0, 0, 27, 3, 1, 0, 12, 0, 0, 0, 0, 0, 6, 0, 8, 0, 4, 0, 6, 0, 0, 0, 4,
+    0, 0, 0, 11, 0, 0, 0, 77, 105, 100, 45, 70, 105, 101, 108, 100, 32, 66, 0,
+];
+
+// Follow the raw table offsets so the fixtures and encoder can use different layouts.
+fn u32_at(bytes: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
+}
+
+fn indirect(bytes: &[u8], at: usize) -> usize {
+    at + u32_at(bytes, at) as usize
+}
+
+fn field(bytes: &[u8], table: usize, index: usize) -> usize {
+    let distance = i32::from_le_bytes(bytes[table..table + 4].try_into().unwrap());
+    let entry = table.checked_add_signed(-(distance as isize)).unwrap() + 4 + index * 2;
+    let offset = u16::from_le_bytes(bytes[entry..entry + 2].try_into().unwrap());
+    assert_ne!(offset, 0);
+    table + usize::from(offset)
+}
+
+#[test]
+fn fixed_setting_requests_match_wire_fields() {
+    let eq = Request::Eq([-2.0, -1.0, 0.0, 0.5, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+    for (fixture, request, action, tag) in [
+        (EQ_REQUEST, eq, 31, 4),
+        (WIDTH_REQUEST, Request::Width(0.25, 0.75), 55, 12),
+        (MIC_MODULE_REQUEST, Request::MicModule(true), 37, 5),
+        (BASS_REQUEST, Request::Bass(-2.5), 65, 16),
+        (ROOM_REQUEST, Request::Room("Mid-Field B".into()), 27, 3),
+    ] {
+        let message = Message::Request(request);
+        assert_eq!(decode(fixture).unwrap(), message);
+        let encoded = encode(&message);
+        for bytes in [fixture, encoded.as_slice()] {
+            let root = indirect(bytes, 0);
+            let request = indirect(bytes, field(bytes, root, 1));
+            assert_eq!(bytes[field(bytes, request, 0)], action);
+            assert_eq!(bytes[field(bytes, request, 1)], tag);
+            let payload = indirect(bytes, field(bytes, request, 2));
+            let first = field(bytes, payload, 0);
+            match &message {
+                Message::Request(Request::Eq(gains)) => {
+                    assert_eq!(u32_at(bytes, first), 10);
+                    let vector = indirect(bytes, field(bytes, payload, 1));
+                    assert_eq!(u32_at(bytes, vector), 10);
+                    for (i, gain) in gains.iter().enumerate() {
+                        assert_eq!(u32_at(bytes, vector + 4 + 4 * i), gain.to_bits());
+                    }
+                }
+                Message::Request(Request::Width(front, rear)) => {
+                    assert_eq!(u32_at(bytes, first), front.to_bits());
+                    assert_eq!(u32_at(bytes, field(bytes, payload, 1)), rear.to_bits());
+                }
+                Message::Request(Request::MicModule(true)) => {
+                    let vector = indirect(bytes, first);
+                    assert_eq!(u32_at(bytes, vector), 8);
+                    assert_eq!(&bytes[vector + 4..vector + 12], &[1, 0, 0, 0, 0, 0, 0, 0]);
+                }
+                Message::Request(Request::Bass(bass)) => {
+                    assert_eq!(u32_at(bytes, first), bass.to_bits());
+                }
+                Message::Request(Request::Room(room)) => {
+                    let string = indirect(bytes, first);
+                    assert_eq!(u32_at(bytes, string) as usize, room.len());
+                    assert_eq!(&bytes[string + 4..string + 4 + room.len()], room.as_bytes());
+                }
+                _ => unreachable!(),
+            }
+        }
+    }
+}
+
 #[test]
 fn independent_wire_fixtures() {
     assert_eq!(

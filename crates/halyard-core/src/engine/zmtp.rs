@@ -351,7 +351,7 @@ impl<'a> Deadline<'a> {
             .checked_duration_since(Instant::now())
             .filter(|d| !d.is_zero())
             // Wake before the deadline to check shutdown and the owned process.
-            .map(|d| d.min(Duration::from_millis(200)))
+            .map(|d| d.min(Duration::from_millis(50)))
             .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "Sound engine timed out."))
     }
 }

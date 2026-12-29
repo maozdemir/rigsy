@@ -91,7 +91,7 @@ impl Launcher for FakeLink {
         let fake = self.lock().unwrap();
         Ok(fake.busy || fake.owned)
     }
-    fn endpoints(&self) -> Result<Endpoints, String> {
+    fn endpoints(&mut self) -> Result<Endpoints, String> {
         let fake = self.lock().unwrap();
         Ok(fake
             .endpoints
@@ -127,7 +127,7 @@ impl Child for FakeLink {
     fn competing(&self) -> Result<bool, String> {
         Ok(self.lock().unwrap().busy)
     }
-    fn finish(&mut self) {
+    fn finish(&mut self, _shutdown: &AtomicBool) {
         let mut fake = self.lock().unwrap();
         fake.events.push(Event::Wait);
         fake.owned = false;
@@ -144,6 +144,9 @@ impl Transport for FakeTransport {
         if let Some((after, shutdown)) = &fake.shutdown_after {
             if *after == req {
                 shutdown.store(true, Ordering::Release);
+                drop(fake);
+                (wait.check)().map_err(|e| e.to_string())?;
+                fake = self.0.lock().unwrap();
             }
         }
         if fake.rejected.as_ref() == Some(&req) {
@@ -332,15 +335,17 @@ fn takeover_waits_then_recovers_without_a_preference_change() {
     worker.set(full(), now);
     {
         let mut fake = fake.lock().unwrap();
-        fake.crashed = true;
         fake.busy = true;
     }
     worker.tick(now + Duration::from_secs(2));
+    worker.tick(now + Duration::from_secs(4));
+    assert!(matches!(worker.status.state, State::Running { .. }));
+    worker.tick(now + Duration::from_secs(5));
     assert_eq!(worker.status.state, State::InUse);
     fake.lock().unwrap().busy = false;
-    worker.tick(now + Duration::from_secs(6));
+    worker.tick(now + Duration::from_secs(9));
     assert_eq!(launches(&fake), 1);
-    worker.tick(now + Duration::from_secs(7));
+    worker.tick(now + Duration::from_secs(10));
     assert_eq!(launches(&fake), 2);
 }
 

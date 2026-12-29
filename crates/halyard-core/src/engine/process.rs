@@ -44,13 +44,18 @@ const SUB: std::ops::Range<u16> = 2251..2255;
 
 pub struct Windows {
     exe: Option<PathBuf>,
+    discovery: Option<endpoint::Discovery>,
 }
 
 impl Windows {
-    pub fn new() -> Self {
-        Self {
-            exe: find::engine(),
-        }
+    pub fn new(worker: bool) -> Self {
+        let exe = find::engine();
+        let discovery = if worker && exe.is_some() {
+            endpoint::Discovery::new().ok()
+        } else {
+            None
+        };
+        Self { exe, discovery }
     }
 }
 
@@ -66,8 +71,12 @@ impl Launcher for Windows {
         another_engine(None)
     }
 
-    fn endpoints(&self) -> Result<Endpoints, String> {
-        endpoint::discover().map_err(|e| format!("Can't list Windows audio devices. {e}"))
+    fn endpoints(&mut self) -> Result<Endpoints, String> {
+        let error = |e| format!("Can't list Windows audio devices. {e}");
+        if self.discovery.is_none() {
+            self.discovery = Some(endpoint::Discovery::new().map_err(error)?);
+        }
+        self.discovery.as_mut().unwrap().discover().map_err(error)
     }
 
     fn launch(&mut self) -> Result<Box<dyn Child>, String> {
@@ -81,7 +90,8 @@ impl Launcher for Windows {
             .join("engine");
         fs::create_dir_all(&dir)
             .map_err(|e| format!("Can't create the sound engine log folder. {e}"))?;
-        let child = start(exe, &dir).map_err(|e| format!("Can't launch the sound engine. {e}"))?;
+        let child = start(exe, "2245 2250 2251 2255", Some(&environment(&dir)))
+            .map_err(|e| format!("Can't launch the sound engine. {e}"))?;
         Ok(Box::new(child))
     }
 }
@@ -127,7 +137,7 @@ struct OwnedChild {
     job: Option<Handle>,
 }
 
-fn start(exe: &Path, app_data: &Path) -> WinResult<OwnedChild> {
+fn start(exe: &Path, args: &str, env: Option<&[u16]>) -> WinResult<OwnedChild> {
     let exe_w: Vec<_> = exe.as_os_str().encode_wide().chain([0]).collect();
     let cwd: Vec<_> = exe
         .parent()
@@ -139,10 +149,10 @@ fn start(exe: &Path, app_data: &Path) -> WinResult<OwnedChild> {
     let mut command: Vec<_> = [b'"' as u16]
         .into_iter()
         .chain(exe.as_os_str().encode_wide())
-        .chain("\" 2245 2250 2251 2255".encode_utf16())
+        .chain("\" ".encode_utf16())
+        .chain(args.encode_utf16())
         .chain([0])
         .collect();
-    let env = environment(app_data);
 
     let job = Handle(unsafe { CreateJobObjectW(None, PCWSTR::null())? });
     let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
@@ -178,7 +188,7 @@ fn start(exe: &Path, app_data: &Path) -> WinResult<OwnedChild> {
             None,
             false,
             CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
-            Some(env.as_ptr().cast()),
+            env.map(|env| env.as_ptr().cast()),
             PCWSTR(cwd.as_ptr()),
             &startup.StartupInfo,
             &mut info,
@@ -190,6 +200,15 @@ fn start(exe: &Path, app_data: &Path) -> WinResult<OwnedChild> {
         pid: info.dwProcessId,
         job: Some(job),
     })
+}
+
+#[test]
+fn finish_reaps_a_running_owned_child() {
+    let exe = PathBuf::from(env::var_os("SystemRoot").unwrap()).join("System32/cmd.exe");
+    let mut child = start(&exe, "/d /c ping.exe -n 30 127.0.0.1", None).unwrap();
+    assert!(!child.exited().unwrap());
+    child.finish(&AtomicBool::new(true));
+    assert!(child.exited().unwrap());
 }
 
 fn environment(app_data: &Path) -> Vec<u16> {
@@ -265,11 +284,32 @@ impl Child for OwnedChild {
         }
     }
 
-    fn finish(&mut self) {
-        // Closing the private job ends only our child. Wait for Windows to reap it
+    fn finish(&mut self, shutdown: &AtomicBool) {
+        let started = Instant::now();
+        loop {
+            let grace = if check_shutdown(shutdown).is_err() {
+                500
+            } else {
+                2000
+            };
+            let remaining = Duration::from_millis(grace).saturating_sub(started.elapsed());
+            if remaining.is_zero()
+                || unsafe {
+                    WaitForSingleObject(self.process.0, remaining.as_millis().clamp(1, 50) as u32)
+                } != WAIT_TIMEOUT
+            {
+                break;
+            }
+        }
+        // Closing the private job ends any processes still in it. Reap the child
         // before another start can mistake its process or listeners for a foreign engine.
         self.job = None;
-        unsafe { WaitForSingleObject(self.process.0, Duration::from_secs(2).as_millis() as u32) };
+        let reap_ms = if check_shutdown(shutdown).is_err() {
+            1500
+        } else {
+            2000
+        };
+        unsafe { WaitForSingleObject(self.process.0, reap_ms) };
     }
 }
 

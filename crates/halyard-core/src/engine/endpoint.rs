@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use windows::{
     core::{Result, PWSTR},
     Win32::{
@@ -40,26 +42,46 @@ impl Drop for Apartment {
     }
 }
 
-pub fn discover() -> Result<Endpoints> {
-    unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()? };
-    let _apartment = Apartment;
-    let en: IMMDeviceEnumerator =
-        unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)? };
-    let render = active(&en, eRender)?;
-    let capture = active(&en, eCapture)?;
-    Ok(Endpoints {
-        spatial: render.iter().any(|e| {
-            e.name == SPATIAL
-                || e.name
-                    .strip_prefix(SPATIAL)
-                    .is_some_and(|s| s.starts_with(" ("))
-        }),
-        output: cloud(render),
-        input: cloud(capture),
-    })
+type UsbIds = HashMap<String, Option<(u16, u16)>>;
+
+pub(super) struct Discovery {
+    enumerator: IMMDeviceEnumerator,
+    usb_ids: UsbIds,
+    _apartment: Apartment,
 }
 
-fn active(en: &IMMDeviceEnumerator, flow: EDataFlow) -> Result<Vec<Endpoint>> {
+impl Discovery {
+    pub(super) fn new() -> Result<Self> {
+        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()? };
+        let apartment = Apartment;
+        Ok(Self {
+            enumerator: unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)? },
+            usb_ids: HashMap::new(),
+            _apartment: apartment,
+        })
+    }
+
+    pub(super) fn discover(&mut self) -> Result<Endpoints> {
+        let render = active(&self.enumerator, eRender, &mut self.usb_ids)?;
+        let capture = active(&self.enumerator, eCapture, &mut self.usb_ids)?;
+        Ok(Endpoints {
+            spatial: render.iter().any(|e| {
+                e.name == SPATIAL
+                    || e.name
+                        .strip_prefix(SPATIAL)
+                        .is_some_and(|s| s.starts_with(" ("))
+            }),
+            output: cloud(render),
+            input: cloud(capture),
+        })
+    }
+}
+
+fn active(
+    en: &IMMDeviceEnumerator,
+    flow: EDataFlow,
+    usb_ids: &mut UsbIds,
+) -> Result<Vec<Endpoint>> {
     let list = unsafe { en.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE)? };
     let mut out = Vec::new();
     for index in 0..unsafe { list.GetCount()? } {
@@ -72,9 +94,15 @@ fn active(en: &IMMDeviceEnumerator, flow: EDataFlow) -> Result<Vec<Endpoint>> {
         let Some(name) = property(&store, &PKEY_Device_FriendlyName) else {
             continue;
         };
-        let usb = property(&store, &PKEY_Device_InstanceId)
-            .and_then(|id| ancestor_usb(&id))
-            .or_else(|| adapter_usb(&dev));
+        let resolve = || {
+            property(&store, &PKEY_Device_InstanceId)
+                .and_then(|id| ancestor_usb(&id))
+                .or_else(|| adapter_usb(&dev))
+        };
+        let usb = match unsafe { dev.GetId() }.ok().and_then(owned_string) {
+            Some(id) => *usb_ids.entry(id).or_insert_with(resolve),
+            None => resolve(),
+        };
         out.push(Endpoint { name, usb });
     }
     Ok(out)
