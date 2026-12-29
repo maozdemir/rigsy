@@ -22,6 +22,16 @@ pub(super) struct Worker {
     paused: bool,
 }
 
+/// Another Halyard's idle check holds the lock for microseconds, a job for
+/// seconds. A second look tells them apart, even when two workers check in step.
+fn acquire<L: HubLock>(lock: &L) -> Result<Option<L::Lease<'_>>, String> {
+    if let Some(lease) = lock.try_acquire()? {
+        return Ok(Some(lease));
+    }
+    thread::sleep(Duration::from_millis(5));
+    lock.try_acquire()
+}
+
 impl Worker {
     pub(super) fn new(
         model: &'static Model,
@@ -126,7 +136,7 @@ impl Worker {
             self.next_hub_check = now + HUB_POLL;
         }
         if !eq.disabled() {
-            match lock.try_acquire() {
+            match acquire(lock) {
                 Ok(Some(lease)) => {
                     // Keep ownership only if this is a job, releasing idle probes here.
                     let lease = due.then_some(lease);

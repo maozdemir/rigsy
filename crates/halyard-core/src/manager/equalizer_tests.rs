@@ -110,7 +110,8 @@ fn one_busy_check_does_not_pause_an_idle_worker() {
     let seen = events.try_iter().collect::<Vec<_>>();
     assert!(seen.contains(&Event::Read));
     assert!(!seen.contains(&Event::Pause) && !seen.contains(&Event::Resume));
-    assert!((2..=3).contains(&*lock.0.lock().unwrap()));
+    // Up to three checks, plus the second look after the collision.
+    assert!((3..=4).contains(&*lock.0.lock().unwrap()));
 }
 
 #[test]

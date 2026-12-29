@@ -25,7 +25,7 @@ const NO_MATCH: &str = "The headset hub did not find a Cloud III S Wireless.";
 #[cfg(windows)]
 pub(crate) fn apply(usb: (u16, u16), gains: [f32; 10], job: &Job<'_>) -> Result<(), String> {
     // Allow two ownership checks and time for an in-flight HID batch.
-    let until = Instant::now() + 3 * crate::headset_eq::HUB_POLL;
+    let until = Instant::now() + 4 * crate::headset_eq::HUB_POLL;
     while Instant::now() < until {
         check(&|| (job.cancelled)() || (job.superseded)()).map_err(|e| e.to_string())?;
         thread::sleep(Duration::from_millis(25));
