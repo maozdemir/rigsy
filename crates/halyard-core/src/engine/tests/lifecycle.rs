@@ -291,3 +291,44 @@ fn required_startup_rejections_stop_the_child() {
         assert!(!called(&fake, Request::Bass(2.0)));
     }
 }
+
+/// NGENUITY is not installed: every way to reach the engine is a test failure.
+struct NotInstalled;
+
+impl Launcher for NotInstalled {
+    fn available(&self) -> Result<(), String> {
+        Err("Install NGENUITY.".into())
+    }
+    fn in_use(&self) -> Result<bool, String> {
+        panic!("looked for a running engine")
+    }
+    fn endpoints(&mut self) -> Result<Endpoints, String> {
+        panic!("looked for audio devices")
+    }
+    fn launch(&mut self) -> Result<Box<dyn Child>, String> {
+        panic!("launched an engine")
+    }
+}
+
+#[test]
+fn nothing_starts_without_ngenuity() {
+    let now = Rc::new(Cell::new(Instant::now()));
+    let clock = now.clone();
+    let mut worker = Worker::new(NotInstalled, Arc::new(AtomicBool::new(false)), move || clock.get());
+    for want in [full(), SoundPrefs::neutral(), full()] {
+        worker.set(want);
+        for _ in 0..20 {
+            now.set(now.get() + Duration::from_secs(5));
+            worker.tick();
+        }
+        assert_eq!(worker.status.state, State::Unavailable("Install NGENUITY.".into()));
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_missing_install_is_named_and_cannot_launch() {
+    let mut missing = process::Windows::without_install();
+    assert!(missing.available().unwrap_err().contains("Install NGENUITY"));
+    assert!(missing.launch().is_err());
+}

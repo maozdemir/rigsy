@@ -12,6 +12,7 @@ use crate::engine::{
     zmtp::{Connection, Socket},
 };
 
+const NOT_INSTALLED: &str = "Install NGENUITY to change the headset equaliser.";
 const EXE: &str = "ngenuity3-srv-communication-hub.exe";
 const PORTS: std::ops::RangeInclusive<u16> = 6890..=6898;
 pub(super) struct Host;
@@ -43,7 +44,7 @@ impl super::Host for Host {
     fn launch(&mut self, cancelled: &dyn Fn() -> bool) -> Result<impl Session, String> {
         let exe = find::service(EXE, cancelled);
         check(cancelled).map_err(|e| e.to_string())?;
-        let exe = exe.ok_or("Install NGENUITY to change the headset equaliser.")?;
+        let exe = exe.ok_or(NOT_INSTALLED)?;
         let dir = directories::ProjectDirs::from("", "", "halyard")
             .ok_or("Can't find Halyard's local data folder.")?
             .data_local_dir()

@@ -121,3 +121,25 @@ fn value(key: &Key, sub: PCWSTR, name: PCWSTR) -> Option<String> {
     let chars = buf.get(..bytes as usize / 2)?;
     String::from_utf16(chars.strip_suffix(&[0])?).ok()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn needs_the_installed_program_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let relative = "AudioEngineService/engine.exe";
+        assert_eq!(from_dir(dir.path(), relative), None);
+        let services = dir.path().join("Assets/Services/AudioEngineService");
+        fs::create_dir_all(&services).unwrap();
+        assert_eq!(from_dir(dir.path(), relative), None);
+        let exe = services.join("engine.exe");
+        fs::write(&exe, "").unwrap();
+        assert!(from_dir(dir.path(), relative).is_some_and(|found| found.is_file()));
+        fs::remove_file(&exe).unwrap();
+        assert_eq!(from_dir(dir.path(), relative), None);
+        assert_eq!(from_dir(Path::new("NGENUITY"), relative), None);
+    }
+}

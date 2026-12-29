@@ -57,6 +57,11 @@ impl Windows {
         };
         Self { exe, discovery }
     }
+
+    #[cfg(test)]
+    pub(super) fn without_install() -> Self {
+        Self { exe: None, discovery: None }
+    }
 }
 
 impl Launcher for Windows {
