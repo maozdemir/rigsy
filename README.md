@@ -1,1 +1,116 @@
-# halyard
+# Halyard
+
+An unofficial control app for HyperX keyboards, mice, headsets and microphones,
+written in Rust from the USB layer to the interface.
+
+![Painting keys on a simulated Alloy Origins](docs/screenshot.png)
+
+Halyard is an independent project. It is not made, endorsed or supported by
+HyperX or HP. HyperX and the product names are trademarks of their owners and
+are used here only to say which hardware works.
+
+> **Not yet tried on real hardware.** The packets follow public protocol notes,
+> and the Pulsefire Dart encoders are checked against captured USB traffic, but
+> so far everything has run against simulated devices only. It has been built
+> and run on Linux; Windows and macOS are untested.
+
+## What it does
+
+- **Lighting:** stack effects in layers, paint single keys, limit a layer to
+  chosen keys.
+- **Mouse:** DPI stages, polling rate, button assignments, macros, and saving
+  to the mouse's own memory.
+- **Headset:** battery, microphone mute, sidetone, auto-off, voice prompts.
+- **Profiles:** one file for all devices, switched by hand or when an app starts.
+- **Command line:** the same settings without a window.
+
+What works depends on the model:
+
+| Devices | Supported |
+| --- | --- |
+| Pulsefire Dart (wired and wireless) | Lighting, DPI, polling rate, buttons, macros, on-board memory |
+| Pulsefire Haste, Surge, FPS Pro, Core, Raid | Lighting |
+| Alloy Origins, Origins Core, Origins 60, Origins 65, Elite 2 | Lighting |
+| Cloud Alpha Wireless | Battery, mute, sidetone, auto-off, voice prompts |
+| Cloud III Wireless | Battery, mute, sidetone, auto-off |
+| Cloud II Wireless, Cloud Flight S | Battery, sidetone, auto-off |
+| Cloud Flight | Battery |
+| QuadCast S, DuoCast, Pulsefire Mat RGB, Fury Ultra | Lighting |
+
+`halyard models` prints the same list. There is no keyboard remapping, headset
+equaliser or firmware updating.
+
+## Try it without hardware
+
+```bash
+cargo run --release -p halyard-gui -- --demo
+```
+
+Demo profiles are kept apart from real ones.
+
+## Install
+
+You need a current stable Rust toolchain.
+
+```bash
+cargo install --path crates/halyard-gui && cargo install --path crates/halyard-cli
+```
+
+### Linux
+
+The window needs OpenGL and, on X11, `libxkbcommon-x11` (package
+`libxkbcommon-x11-0` on Debian and Ubuntu).
+
+Linux reserves USB devices for root by default. Run this once, then unplug your
+devices and plug them back in:
+
+```bash
+halyard udev-rules | sudo tee /etc/udev/rules.d/70-halyard.rules && sudo udevadm control --reload
+```
+
+### Windows
+
+Close NGENUITY first: two programs driving one device will fight over it.
+
+## Command line
+
+```bash
+halyard list
+```
+
+```bash
+halyard light --help
+```
+
+```bash
+halyard run --follow-apps
+```
+
+`run` keeps the active profile applied without a window, for example as a login
+service. Add `--demo` to any command to use simulated devices.
+
+## Where settings live
+
+Profiles are TOML files in the folder shown at the bottom of the Profiles page.
+A device that a profile doesn't mention is left alone. Changes to a mouse last
+until it loses power unless you save them under **On-board memory**.
+
+## Code
+
+| Crate | Contents |
+| --- | --- |
+| `halyard-core` | Protocols, effects, profiles, device threads, simulator |
+| `halyard-cli` | The `halyard` command |
+| `halyard-gui` | The window, drawn with egui |
+
+[docs/PROTOCOLS.md](docs/PROTOCOLS.md) describes the USB messages and where the
+knowledge came from. Run the tests with:
+
+```bash
+cargo test --workspace
+```
+
+## Licence
+
+MIT, see [LICENSE](LICENSE). The bundled Barlow fonts are under the SIL Open
+Font License, see `crates/halyard-gui/assets/fonts/OFL.txt`.

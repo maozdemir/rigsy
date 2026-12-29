@@ -1,0 +1,76 @@
+# Protocols
+
+The USB HID messages Halyard sends and reads. Numbers are hexadecimal unless
+marked otherwise. "Report" offsets include the report ID at byte 0; "message"
+offsets start after it.
+
+## Sources
+
+Halyard's code is its own. The facts below came from:
+
+- [hyperx_pulsefire_dart_reverse_engineering](https://github.com/santeri3700/hyperx_pulsefire_dart_reverse_engineering)
+  (CC0): Pulsefire Dart messages and USB captures. Tests compare Halyard's
+  output with those captures.
+- [OpenRGB](https://gitlab.com/CalcProgrammer1/OpenRGB) (GPL-2.0): USB IDs,
+  lighting packet layouts and LED order. No code was copied.
+- [HyperHeadset](https://github.com/LennardKittner/HyperHeadset) (MIT):
+  headset commands and replies.
+
+Only the Dart encoders have been compared with real traffic. The lighting and
+headset messages are tested against these descriptions, not against devices.
+
+## Lighting
+
+Colours are live: the device shows them until the next frame.
+
+A *cell* is four bytes, `81 RR GG BB`.
+
+| Devices | Transfer | Layout |
+| --- | --- | --- |
+| Origins, Origins 60/65, Elite 2, mat, Fury | 65-byte feature reports | `00 04 F2 …` first (byte 9 holds the packet count on boards that want it), then 16 cells per report |
+| Origins Core | output reports | `00 A2 seq 00 len`, then up to 60 bytes of a 380-byte plane buffer |
+| Haste | 65-byte feature reports | `00 04 F2` with byte 8 = `02`, then one cell with byte 8 = `02` |
+| Surge | 264-byte feature report | `07 14 00 A0`; red at 08, green at 28, blue at 48 (32 each); logo at 6C |
+| FPS Pro, Core, Raid | 264-byte feature report | `07 0A`, two RGB triples, byte 8 = `A0` |
+| QuadCast S, DuoCast | 65-byte feature reports | two cells, then `00 04 F2` with byte 9 = `01` |
+
+The Origins Core buffer is planar. Each block of 48 (decimal) bytes holds 12
+LEDs as 16 bytes of green, 16 of red and 16 of blue; each plane is two runs of
+six values with two bytes of padding.
+
+## Pulsefire Dart
+
+64-byte messages: command, two arguments, payload length, payload.
+
+| Message | Meaning |
+| --- | --- |
+| `D0 00 00 01 rate` | Polling rate |
+| `D1 00 00 01 pct` | Low battery warning |
+| `D2 led mode 08 rgb rgb brightness speed` | Lighting. LED 00 logo, 10 wheel, 20 both |
+| `D3 00 00 01 stage` | Select DPI stage |
+| `D3 01 00 01 mask` | Which stages are on |
+| `D3 02 stage 02 lo hi` | DPI in units of 50 (decimal) |
+| `D3 03 stage 03 rgb` | Stage colour |
+| `D4 button kind 02 code bit` | Button. Kind 0 off, 1 click, 2 key, 3 media, 4 macro, 7 DPI |
+| `D5 button 00 05 count 00 repeat` | Macro summary. Repeat 0 once, 2 toggle, 3 while held |
+| `D6 button hh hh events…` | Macro data, six events per message |
+| `DE FF` | Save everything to the mouse |
+| `50`, `50 03`, `51`, `46` | Queries; `50 03` reads the DPI stages back, `51` the battery |
+
+### Macro data header
+
+The two `hh` bytes are one big-endian number: `(index of first event << 6) |
+events in this message`. The published notes leave these bytes unexplained; this
+reading reproduces every message in the 64-event (decimal) capture.
+
+Each event is a snapshot of what is held down, followed by a delay in units of
+2 ms. Keyboard events take ten bytes and mouse events five.
+
+## Headsets
+
+| Family | Request | Settings (decimal) |
+| --- | --- | --- |
+| Cloud II Wireless, Flight S | an input-report read, then `06 00 02 00 9A 00 00 68 4A 8E 0A 00 00 00 BB cmd value` | 24 auto-off, 25 sidetone |
+| Cloud III Wireless | `66 cmd value` | 1 sidetone, 2 auto-off, 3 mute, 5 sidetone volume |
+| Cloud Alpha Wireless | `21 BB cmd value` | 16 sidetone, 17 sidetone volume, 18 auto-off, 19 voice prompts, 21 mute |
+| Cloud Flight | `21 FF 05` | none; replies with cell voltage, which Halyard converts to a percentage |

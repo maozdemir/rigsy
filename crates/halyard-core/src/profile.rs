@@ -1,0 +1,366 @@
+//! Profiles and where they live on disk.
+//!
+//! One TOML file per profile, so they can be shared, diffed and hand-edited.
+//! Every section is optional: a missing section means "leave the device alone".
+
+use std::{
+    collections::BTreeMap,
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+use crate::{
+    effects::Lighting,
+    protocol::dart::{Binding, Button, Buttons, Macro, OnboardLighting, PollRate, Stage, STAGES},
+    Rgb,
+};
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Pointer {
+    pub poll_rate: PollRate,
+    pub active_stage: usize,
+    /// Battery percentage at which a wireless mouse starts to warn.
+    #[serde(default = "warn_default")]
+    pub low_battery_warning: u8,
+    pub stages: [Stage; STAGES],
+}
+
+fn warn_default() -> u8 {
+    10
+}
+
+impl Default for Pointer {
+    fn default() -> Self {
+        let s = |enabled, dpi, color| Stage { enabled, dpi, color };
+        Pointer {
+            poll_rate: PollRate::default(),
+            active_stage: 1,
+            low_battery_warning: warn_default(),
+            stages: [
+                s(true, 400, Rgb(255, 80, 60)),
+                s(true, 800, Rgb(0, 214, 170)),
+                s(true, 1600, Rgb(40, 120, 255)),
+                s(false, 3200, Rgb(180, 60, 255)),
+                s(false, 6400, Rgb(255, 190, 40)),
+            ],
+        }
+    }
+}
+
+/// Headset settings a profile sets when it becomes active.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HeadsetPrefs {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sidetone: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sidetone_volume: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_off: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub voice_prompts: Option<bool>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct DeviceConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lighting: Option<Lighting>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub onboard: Option<OnboardLighting>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pointer: Option<Pointer>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub buttons: Option<Buttons>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headset: Option<HeadsetPrefs>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Profile {
+    pub name: String,
+    /// Executable names that switch to this profile while they run.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub apps: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub devices: BTreeMap<String, DeviceConfig>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub macros: Vec<Macro>,
+}
+
+impl Profile {
+    pub fn new(name: impl Into<String>) -> Self {
+        Profile { name: name.into(), ..Default::default() }
+    }
+
+    /// Checks what serde cannot, so hand-edited and imported files are safe.
+    pub fn validate(&self) -> Result<(), String> {
+        if slug(&self.name).is_empty() {
+            return Err("A profile needs a name with at least one letter or digit.".into());
+        }
+        for (id, d) in &self.devices {
+            if let Some(b) = &d.buttons {
+                if !b.has_left_click() {
+                    return Err(format!("{id}: keep a left click on at least one button."));
+                }
+                for button in Button::ALL {
+                    if let Binding::Macro(name) = b.get(button) {
+                        if !button.takes_macro() {
+                            return Err(format!("{id}: the {} cannot hold a macro.", button.label().to_lowercase()));
+                        }
+                        match self.macros.iter().find(|m| m.name == *name) {
+                            None => return Err(format!("{id}: there is no macro named \"{name}\".")),
+                            Some(m) => {
+                                if let Some(p) = m.problem() {
+                                    return Err(format!("Macro \"{name}\": {p}"));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(p) = &d.pointer {
+                if !p.stages.get(p.active_stage).is_some_and(|s| s.enabled) {
+                    return Err(format!("{id}: the active DPI stage must be one that is on."));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Settings {
+    pub active: String,
+    /// Follow running apps listed in profiles.
+    #[serde(default)]
+    pub follow_apps: bool,
+}
+
+#[derive(Debug, Error)]
+pub enum StoreError {
+    #[error("{path}: {source}")]
+    Io { path: PathBuf, source: io::Error },
+    #[error("{path} is not a valid profile: {reason}")]
+    Invalid { path: PathBuf, reason: String },
+    #[error("a profile named \"{0}\" already exists")]
+    Exists(String),
+    #[error("there is no profile named \"{0}\"")]
+    Missing(String),
+    #[error("{0}")]
+    Refused(String),
+}
+
+/// File name for a profile: lower case, runs of anything else become a dash.
+fn slug(name: &str) -> String {
+    let mut out = String::new();
+    for c in name.trim().chars() {
+        if c.is_alphanumeric() {
+            out.extend(c.to_lowercase());
+        } else if !out.is_empty() && !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    out.trim_end_matches('-').to_string()
+}
+
+pub struct Store {
+    dir: PathBuf,
+}
+
+impl Store {
+    pub fn open(dir: impl Into<PathBuf>) -> Self {
+        Store { dir: dir.into() }
+    }
+
+    /// The per-user configuration folder.
+    pub fn default_dir() -> PathBuf {
+        directories::ProjectDirs::from("", "", "halyard")
+            .map_or_else(|| PathBuf::from(".halyard"), |d| d.config_dir().to_path_buf())
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    fn path_of(&self, name: &str) -> PathBuf {
+        self.dir.join("profiles").join(format!("{}.toml", slug(name)))
+    }
+
+    /// All readable profiles by name, plus a message for each unreadable file.
+    pub fn load_all(&self) -> (Vec<Profile>, Vec<StoreError>) {
+        let (mut ok, mut bad) = (Vec::new(), Vec::new());
+        let Ok(entries) = fs::read_dir(self.dir.join("profiles")) else {
+            return (ok, bad);
+        };
+        for path in entries.flatten().map(|e| e.path()) {
+            if path.extension().is_some_and(|e| e == "toml") {
+                match read_profile(&path) {
+                    Ok(p) => ok.push(p),
+                    Err(e) => bad.push(e),
+                }
+            }
+        }
+        ok.sort_by_key(|p| p.name.to_lowercase());
+        (ok, bad)
+    }
+
+    pub fn load(&self, name: &str) -> Result<Profile, StoreError> {
+        let path = self.path_of(name);
+        if !path.exists() {
+            return Err(StoreError::Missing(name.into()));
+        }
+        read_profile(&path)
+    }
+
+    pub fn save(&self, p: &Profile) -> Result<(), StoreError> {
+        p.validate().map_err(StoreError::Refused)?;
+        write(&self.path_of(&p.name), p)
+    }
+
+    /// Saves a profile that must not replace another.
+    pub fn create(&self, p: &Profile) -> Result<(), StoreError> {
+        if self.path_of(&p.name).exists() {
+            return Err(StoreError::Exists(p.name.clone()));
+        }
+        self.save(p)
+    }
+
+    pub fn rename(&self, p: &mut Profile, to: &str) -> Result<(), StoreError> {
+        let old = self.path_of(&p.name);
+        let mut renamed = p.clone();
+        renamed.name = to.trim().into();
+        if self.path_of(to) == old {
+            self.save(&renamed)?;
+        } else {
+            self.create(&renamed)?;
+            if old.exists() {
+                fs::remove_file(&old).map_err(|source| StoreError::Io { path: old, source })?;
+            }
+        }
+        *p = renamed;
+        Ok(())
+    }
+
+    pub fn delete(&self, name: &str) -> Result<(), StoreError> {
+        let path = self.path_of(name);
+        fs::remove_file(&path).map_err(|source| StoreError::Io { path, source })
+    }
+
+    pub fn settings(&self) -> Settings {
+        fs::read_to_string(self.dir.join("settings.toml"))
+            .ok()
+            .and_then(|s| toml::from_str(&s).ok())
+            .unwrap_or(Settings { active: "Default".into(), follow_apps: false })
+    }
+
+    pub fn save_settings(&self, s: &Settings) -> Result<(), StoreError> {
+        write(&self.dir.join("settings.toml"), s)
+    }
+}
+
+pub fn read_profile(path: &Path) -> Result<Profile, StoreError> {
+    let text =
+        fs::read_to_string(path).map_err(|source| StoreError::Io { path: path.into(), source })?;
+    let invalid = |reason: String| StoreError::Invalid { path: path.into(), reason };
+    let p: Profile = toml::from_str(&text).map_err(|e| invalid(e.message().into()))?;
+    p.validate().map_err(invalid)?;
+    Ok(p)
+}
+
+/// Writes next to the target and renames, so a crash cannot leave half a file.
+pub fn write<T: Serialize>(path: &Path, value: &T) -> Result<(), StoreError> {
+    let text = toml::to_string_pretty(value)
+        .map_err(|e| StoreError::Invalid { path: path.into(), reason: e.to_string() })?;
+    let io = |source| StoreError::Io { path: path.into(), source };
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).map_err(io)?;
+    }
+    let tmp = path.with_extension("toml.tmp");
+    fs::write(&tmp, text).and_then(|_| fs::rename(&tmp, path)).map_err(io)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        effects::{Effect, Layer},
+        protocol::dart::{Repeat, Step},
+    };
+
+    fn full() -> Profile {
+        let mut p = Profile::new("Late night: raids");
+        p.apps = vec!["game.exe".into()];
+        p.macros = vec![Macro {
+            name: "Rally".into(),
+            repeat: Repeat::Toggle,
+            steps: vec![
+                Step::Keys { modifiers: 1, keys: vec![4], hold_ms: 30, wait_ms: 50 },
+                Step::Scroll { notches: -2, wait_ms: 10 },
+            ],
+        }];
+        let mut lighting = Lighting::default();
+        for name in Effect::NAMES {
+            lighting.layers.push(Layer::new(Effect::preset(name, &[]).unwrap()));
+        }
+        lighting.layers[7].effect = Effect::Paint { leds: [("Num.".into(), Rgb(1, 2, 3))].into() };
+        lighting.layers[0].only = Some(["W".into(), "A".into()].into());
+        let buttons = Buttons {
+            back: Binding::Macro("Rally".into()),
+            middle: Binding::Key(0x3a),
+            forward: Binding::Disabled,
+            ..Default::default()
+        };
+        p.devices.insert(
+            "pulsefire-dart".into(),
+            DeviceConfig {
+                lighting: Some(lighting),
+                onboard: Some(OnboardLighting::default()),
+                pointer: Some(Pointer::default()),
+                buttons: Some(buttons),
+                headset: Some(HeadsetPrefs { auto_off: Some(20), ..Default::default() }),
+            },
+        );
+        p
+    }
+
+    #[test]
+    fn profiles_survive_a_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path());
+        let mut p = full();
+        store.create(&p).unwrap();
+        assert!(matches!(store.create(&p), Err(StoreError::Exists(_))));
+        assert_eq!(store.load("late night raids").unwrap(), p);
+        store.rename(&mut p, "Solo").unwrap();
+        let (all, bad) = store.load_all();
+        assert!(bad.is_empty());
+        assert_eq!(all, [p]);
+        store.delete("Solo").unwrap();
+        assert!(store.load("Solo").is_err());
+    }
+
+    #[test]
+    fn broken_files_are_reported_not_fatal() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path());
+        store.save(&full()).unwrap();
+        fs::write(dir.path().join("profiles/bad.toml"), "name = 3").unwrap();
+        let (ok, bad) = store.load_all();
+        assert_eq!((ok.len(), bad.len()), (1, 1));
+    }
+
+    #[test]
+    fn unsafe_profiles_are_refused() {
+        let mut p = full();
+        p.devices.get_mut("pulsefire-dart").unwrap().buttons.as_mut().unwrap().left = Binding::Disabled;
+        assert!(p.validate().unwrap_err().contains("left click"));
+        let mut p = full();
+        p.macros.clear();
+        assert!(p.validate().unwrap_err().contains("no macro named"));
+        assert!(Profile::new("../..").validate().is_err());
+        assert_eq!(slug("../Été 2!"), "été-2");
+    }
+}
