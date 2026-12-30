@@ -18,8 +18,7 @@ use rigsy_core::{
 
 use crate::{
     stage,
-    theme::soft,
-    widgets::{row, toggle},
+    ui::parts::{device_controls::setting, drop_down, setting_row, switch, Row},
 };
 
 pub struct Pictures {
@@ -74,20 +73,20 @@ impl Pictures {
             .copied()
             .filter(|c| set.colours.contains(c));
         let mut choice = current;
-        egui::Frame::new()
-            .inner_margin(egui::Margin::symmetric(22, 6))
-            .show(ui, |ui| {
-                row(ui, "Picture colour", |ui| {
-                    egui::ComboBox::from_id_salt(("picture colour", &d.id))
-                        .selected_text(choice.map_or("Automatic", |c| c.label()))
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut choice, None, "Automatic");
-                            for &colour in set.colours {
-                                ui.selectable_value(&mut choice, Some(colour), colour.label());
-                            }
-                        });
-                });
-            });
+        let mut options = vec![(None, "Automatic")];
+        options.extend(
+            set.colours
+                .iter()
+                .map(|&colour| (Some(colour), colour.label())),
+        );
+        setting(
+            ui,
+            "Picture colour",
+            "Choose the finish shown in the device picture.",
+            |ui| {
+                drop_down(ui, "Picture colour", &mut choice, &options);
+            },
+        );
         if choice != current {
             if let Some(colour) = choice {
                 settings.picture_colours.insert(d.id.clone(), colour);
@@ -137,7 +136,10 @@ impl Pictures {
 
     /// Remembers a finished load. A failed one keeps the picture already there.
     fn store(&mut self, name: String, max_side: u32, texture: Option<TextureHandle>) {
-        let entry = self.cache.entry(name).or_insert(Cached { max_side, texture: None });
+        let entry = self.cache.entry(name).or_insert(Cached {
+            max_side,
+            texture: None,
+        });
         entry.max_side = entry.max_side.max(max_side);
         if texture.is_some() {
             *entry = Cached { max_side, texture };
@@ -181,16 +183,17 @@ impl Pictures {
 }
 
 pub fn show_toggle(ui: &mut Ui, settings: &mut Settings, reason: Option<&str>) {
-    ui.add_enabled_ui(reason.is_none(), |ui| {
-        toggle(
-            ui,
-            &mut settings.device_pictures,
-            "Show pictures from the NGENUITY installed on this PC",
-        );
-    });
-    if let Some(reason) = reason {
-        ui.label(soft(reason));
-    }
+    setting_row(
+        ui,
+        Row {
+            description: Some("Show pictures from the NGENUITY installation on this PC."),
+            disabled_reason: reason,
+            ..Row::new("Device pictures")
+        },
+        |ui| {
+            switch(ui, "Device pictures", &mut settings.device_pictures);
+        },
+    );
 }
 
 fn load_picture(assembly: &Path, name: &str, max_side: u32) -> Option<ColorImage> {
