@@ -126,7 +126,7 @@ fn applying_a_profile_without_sound_sends_neutral_preferences() {
     let mut worker = TestWorker::new(fake.clone());
     let now = Instant::now();
     worker.set(full(), now);
-    let want = prefs.try_recv().unwrap();
+    let Preference::Apply(want) = prefs.try_recv().unwrap() else { panic!("Expected preferences") };
     assert_eq!(want, SoundPrefs::neutral());
     worker.set(want, now);
     assert!(called(&fake, Request::Spatial(false)));
@@ -143,15 +143,15 @@ fn queued_updates_coalesce_and_shutdown_discards_them() {
     let shutdown = Arc::new(AtomicBool::new(false));
     let mut worker = Worker::new(fake.clone(), shutdown.clone(), Instant::now);
     let (tx, rx) = mpsc::channel();
-    tx.send(bass(2.0)).unwrap();
-    tx.send(bass(3.0)).unwrap();
-    worker.drain(bass(1.0), &rx);
+    tx.send(Preference::Apply(bass(2.0))).unwrap();
+    tx.send(Preference::Apply(bass(3.0))).unwrap();
+    worker.drain(Preference::Apply(bass(1.0)), &rx);
     assert_eq!(launches(&fake), 1);
     assert!(!called(&fake, Request::Bass(1.0)));
     assert!(!called(&fake, Request::Bass(2.0)));
     assert!(called(&fake, Request::Bass(3.0)));
 
-    tx.send(bass(4.0)).unwrap();
+    tx.send(Preference::Apply(bass(4.0))).unwrap();
     shutdown.store(true, Ordering::Release);
     worker.run(&rx);
     assert!(!called(&fake, Request::Bass(4.0)));
@@ -186,7 +186,7 @@ fn dropping_engine_sets_shutdown_and_discards_queued_changes() {
         shutdown: shutdown.clone(),
     };
     started.recv().unwrap();
-    engine.desired.send(bass(4.0)).unwrap();
+    engine.desired.send(Preference::Apply(bass(4.0))).unwrap();
     let dropping = Instant::now();
     drop(engine);
     assert!(dropping.elapsed() < Duration::from_secs(3));
@@ -361,4 +361,31 @@ fn a_missing_install_is_named_and_cannot_launch() {
     let mut missing = process::Windows::without_install();
     assert!(missing.available().unwrap_err().contains("Install NGENUITY"));
     assert!(missing.launch().is_err());
+}
+
+#[test]
+fn everywhere_preferences_are_applied_before_stop() {
+    let fake = FakeLink::default();
+    let (desired, prefs) = mpsc::channel();
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let link = fake.clone();
+    let stopping = shutdown.clone();
+    let thread = thread::spawn(move || {
+        let mut worker = Worker::new(link, stopping, Instant::now);
+        worker.set(bass(2.0));
+        worker.run(&prefs);
+    });
+    let engine = Engine {
+        desired,
+        status: Arc::new(Mutex::new(Status::new(State::Off))),
+        thread: Some(thread),
+        shutdown,
+    };
+    let mut everywhere = Profile::new("Everywhere");
+    everywhere.devices.entry(DEVICE.into()).or_default().sound = Some(bass(1.0));
+    engine.restore(&everywhere, Duration::from_secs(2));
+    assert!(called(&fake, Request::Bass(1.0)));
+    assert!(!called(&fake, Request::Stop));
+    drop(engine);
+    assert!(called(&fake, Request::Stop));
 }

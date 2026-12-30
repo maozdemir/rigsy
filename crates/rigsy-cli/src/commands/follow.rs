@@ -1,6 +1,6 @@
 use super::*;
 
-pub(crate) fn run(m: Manager, store: &Store, follow: bool, demo: bool) -> Result<()> {
+pub(crate) fn run(mut m: Manager, store: &Store, follow: bool, demo: bool) -> Result<()> {
     #[cfg(windows)]
     let stop = console::install()?;
     #[cfg(not(windows))]
@@ -12,14 +12,16 @@ pub(crate) fn run(m: Manager, store: &Store, follow: bool, demo: bool) -> Result
         flag.as_ref()
     };
     let sound = Engine::start(demo);
-    let result = run_profiles(&m, store, follow, &sound, stop);
-    sound.request_stop();
+    let mut selected = Profile::default();
+    let result = run_profiles(&m, store, follow, &sound, stop, &mut selected);
     thread::scope(|scope| {
-        scope.spawn(move || drop(m));
+        scope.spawn(move || m.shutdown());
+        sound.restore(&selected, Duration::from_millis(750));
+        sound.request_stop();
         drop(sound);
-        #[cfg(windows)]
-        console::finish();
     });
+    #[cfg(windows)]
+    console::finish();
     result
 }
 
@@ -29,6 +31,7 @@ fn run_profiles(
     follow: bool,
     sound: &Engine,
     stop: &AtomicBool,
+    selected: &mut Profile,
 ) -> Result<()> {
     // Returning on a closed pipe lets run finish restoring the output.
     macro_rules! report {
@@ -42,34 +45,38 @@ fn run_profiles(
     let start = std::time::Instant::now();
     let mut foreground = rigsy_core::apps::watch_foreground(start);
     let mut controller = rigsy_core::apps::Controller::default();
-    let mut baselines = rigsy_core::apps::DeviceBaselines::default();
     let mut next_reload = Duration::ZERO;
-    let mut selected = Profile::default();
     let mut sound_state = engine::State::Off;
     let mut mic_waiting = false;
     let mut rejected_settings = Vec::new();
     let mut output_warning = None;
+    let mut profile_warnings = Vec::new();
     let mut showing: Option<Profile> = None;
     while !stop.load(Ordering::Acquire) {
         if start.elapsed() >= next_reload {
-            selected = active(store)?;
+            *selected = active(store)?;
             if follow || store.settings().follow_apps {
                 let (all, _) = store.load_all();
                 if let Some(p) = autoswitch::choose(&all, &running_apps.running()) {
-                    selected = p.clone();
+                    *selected = p.clone();
                 }
             }
+            let warnings = rigsy_core::apps::warnings(selected);
+            for warning in &warnings {
+                if !profile_warnings.contains(warning) {
+                    eprintln!("{warning}");
+                }
+            }
+            profile_warnings = warnings;
             next_reload = start.elapsed() + Duration::from_secs(2);
         }
         for event in foreground.drain() {
-            controller.observe(&selected, event.foreground, event.at);
+            controller.observe(selected, event.foreground, event.at);
         }
-        let effective = controller
-            .effective_profile(&selected, start.elapsed())
+        let want = controller
+            .effective_profile(selected, start.elapsed())
             .map_err(anyhow::Error::msg)?;
-        let want = baselines
-            .resolve(&m.devices(), &selected, effective)
-            .map_err(anyhow::Error::msg)?;
+        m.apply_scoped(selected, &want);
         if showing.as_ref().map(|p| &p.name) != Some(&want.name) {
             report!("Applying {}.", want.name);
         }
@@ -78,7 +85,6 @@ fn run_profiles(
             if change.slow {
                 report!("Sound may pause for a moment.");
             }
-            m.apply(&change.profile);
             sound.apply(&change.profile);
         }
         showing = Some(want);

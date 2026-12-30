@@ -1,123 +1,123 @@
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Weak},
-};
+use std::collections::BTreeSet;
 
 use toml::{Table, Value};
 
 use crate::{
-    manager::{Device, Status},
-    profile::{DeviceConfig, HeadsetPrefs, LivePointer, Profile},
-    protocol::universal::AudioField,
+    manager::Status,
+    profile::{DeviceConfig, HeadsetPrefs, LivePointer, Pointer},
+    protocol::{dart, universal::AudioField},
 };
 
 use super::{settings, Setting};
 
 const READABLE: &[Setting] = &[
-    Setting::Sidetone,
-    Setting::SidetoneVolume,
-    Setting::AutoOff,
-    Setting::VoicePrompts,
-    Setting::Filters,
-    Setting::PolarPattern,
-    Setting::MonitorBalance,
-    Setting::LiveDpi,
-    Setting::LivePollRate,
+    Setting::Sidetone, Setting::SidetoneVolume, Setting::AutoOff,
+    Setting::VoicePrompts, Setting::Filters, Setting::PolarPattern,
+    Setting::MonitorBalance, Setting::LiveDpi, Setting::LivePollRate,
 ];
 
-/// Keeps the device's observed setting when an app temporarily takes control of
-/// a value left unset in Everywhere. Snapshots live only for this connection.
-#[derive(Default)]
-pub struct DeviceBaselines {
-    connected: BTreeMap<String, Connection>,
+pub(super) fn can_restore(setting: Setting, id: &str, status: Option<&Status>) -> bool {
+    if status.is_some_and(|s| observed_values(s).contains_key(setting.key())) {
+        return true;
+    }
+    // Sound is scoped to Rigsy's engine, whose neutral settings are known.
+    if id == crate::engine::DEVICE {
+        return true;
+    }
+    READABLE.contains(&setting)
 }
 
-struct Connection {
-    device: Weak<Device>,
-    saved: BTreeMap<&'static str, Saved>,
-}
-
-struct Saved {
-    value: Option<Value>,
-    sent: bool,
-}
-
-impl Saved {
-    fn choose(&mut self, want: Option<&Value>, everywhere: Option<&Value>) -> Option<Value> {
-        if want.is_some() {
-            if self.sent || want != self.value.as_ref() || everywhere.is_some() {
-                self.sent = true;
-                return None;
+pub(super) fn suggestion(
+    setting: Setting, status: Option<&Status>,
+) -> Option<Value> {
+    match setting {
+        Setting::Equaliser => Value::try_from([0.0; 10]).ok(),
+        Setting::Dpi => {
+            // The stored report exposes DPI and colours, but not the enabled
+            // mask. Present these as a suggestion the user can confirm.
+            let status = status?;
+            let mut pointer = Pointer::default();
+            for (stage, (dpi, color)) in pointer.stages.iter_mut().zip(status.stored_stages?) {
+                stage.dpi = dpi;
+                stage.color = color;
             }
-            // The original value is already on this device.
-            return Some(settings::unset());
+            if let Some(active) = status.active_stage.map(usize::from).filter(|i| *i < dart::STAGES) {
+                pointer.active_stage = active;
+                pointer.stages[active].enabled = true;
+            }
+            settings::snapshot(Some(&DeviceConfig { pointer: Some(pointer), ..Default::default() }))
+                .remove(setting.key())
         }
-        self.sent.then(|| self.value.clone()).flatten()
+        Setting::Lighting | Setting::Brightness => {
+            let lighting = status?.controlled_lighting.clone()?;
+            settings::snapshot(Some(&DeviceConfig { lighting: Some(lighting), ..Default::default() }))
+                .remove(setting.key())
+        }
+        _ => None,
     }
 }
 
-impl DeviceBaselines {
-    /// Call before applying a resolved profile through the manager. Reading
-    /// cached device status does not issue any device command.
-    pub fn resolve(
-        &mut self,
-        devices: &[Arc<Device>],
-        everywhere: &Profile,
-        mut profile: Profile,
-    ) -> Result<Profile, String> {
-        self.connected.retain(|id, connection| {
-            devices
-                .iter()
-                .any(|device| &device.id == id && connection.device.ptr_eq(&Arc::downgrade(device)))
-        });
-        for device in devices {
-            let id = &device.id;
-            let desired = profile.devices.get(id);
-            let base = everywhere.devices.get(id);
-            if desired == base && !self.connected.contains_key(id) {
-                continue;
+/// This state belongs to the device ID and survives an interrupted link.
+#[derive(Clone, Default)]
+pub(crate) struct Baseline {
+    values: Table,
+    owned: BTreeSet<&'static str>,
+}
+
+impl Baseline {
+    pub(crate) fn resolve(
+        &mut self, base: &DeviceConfig, desired: &DeviceConfig, status: &Status,
+    ) -> DeviceConfig {
+        let everywhere = settings::snapshot(Some(base));
+        let requested = settings::snapshot(Some(desired));
+        let observed = observed_values(status);
+        let mut patch = Table::new();
+        for setting in Setting::DEVICE_SETTINGS {
+            let key = setting.key();
+            let base = everywhere.get(key);
+            let want = requested.get(key).filter(|want| Some(*want) != base);
+            let was_owned = self.owned.contains(key);
+            if let Some(value) = base.or_else(|| (!was_owned).then(|| observed.get(key)).flatten()) {
+                self.values.insert(key.into(), value.clone());
             }
-            let snapshot = settings::snapshot(desired);
-            let baseline = settings::snapshot(base);
-            let connection = self
-                .connected
-                .entry(id.clone())
-                .or_insert_with(|| Connection {
-                    device: Arc::downgrade(device),
-                    saved: BTreeMap::new(),
-                });
-            let mut observed = None;
-            let mut patch = Table::new();
-            for setting in READABLE {
-                let key = setting.key();
-                let want = snapshot.get(key);
-                let base = baseline.get(key);
-                if want.is_some() && base.is_none() {
-                    connection.saved.entry(key).or_insert_with(|| Saved {
-                        value: observed
-                            .get_or_insert_with(|| observed_values(&device.status()))
-                            .remove(key),
-                        sent: false,
-                    });
-                }
-                if let Some(saved) = connection.saved.get_mut(key) {
-                    if let Some(value) = saved.choose(want, base) {
-                        patch.insert(key.into(), value);
-                    }
-                }
-            }
-            if !patch.is_empty() {
-                match settings::overlay(desired, &patch)? {
-                    Some(config) => {
-                        profile.devices.insert(id.clone(), config);
-                    }
-                    None => {
-                        profile.devices.remove(id);
-                    }
+            if let Some(want) = want.filter(|_| self.values.contains_key(key)) {
+                self.owned.insert(key);
+                patch.insert(key.into(), want.clone());
+            } else if self.owned.remove(key) && base.is_none() {
+                if let Some(value) = self.values.get(key) {
+                    patch.insert(key.into(), value.clone());
                 }
             }
         }
-        Ok(profile)
+        settings::overlay(Some(base), &patch).ok().flatten().unwrap_or_else(|| base.clone())
+    }
+
+    pub(crate) fn confirm_live_restore(
+        &mut self, before: &Self, expected: LivePointer, actual: &Status,
+    ) {
+        for (setting, restored) in [
+            (Setting::LiveDpi, expected.dpi == actual.live_pointer.dpi),
+            (Setting::LivePollRate, expected.interval_ms == actual.live_pointer.interval_ms),
+        ] {
+            if !restored && before.owned.contains(setting.key()) {
+                self.owned.insert(setting.key());
+            }
+        }
+    }
+
+    pub(crate) fn before_write(&self, previous: &Self) -> Self {
+        let mut pending = self.clone();
+        pending.owned.extend(previous.owned.iter().copied());
+        pending
+    }
+
+    pub(crate) fn for_save(&self, base: &DeviceConfig) -> DeviceConfig {
+        let configured = settings::snapshot(Some(base));
+        let patch = self.owned.iter().filter_map(|key|
+            (!configured.contains_key(*key)).then(|| self.values.get(*key))
+                .flatten().map(|value| ((*key).into(), value.clone()))
+        ).collect();
+        settings::overlay(Some(base), &patch).ok().flatten().unwrap_or_else(|| base.clone())
     }
 }
 
@@ -126,7 +126,10 @@ fn observed_values(status: &Status) -> Table {
         headset: Some(HeadsetPrefs {
             sidetone: status.sidetone,
             sidetone_volume: status.sidetone_volume,
-            auto_off: status.auto_off,
+            auto_off: status.auto_off.or_else(|| {
+                let seconds = status.auto_off_seconds?;
+                if seconds.is_multiple_of(60) { u8::try_from(seconds / 60).ok() } else { None }
+            }),
             voice_prompts: status.voice_prompts,
             filters: status
                 .audio
@@ -142,23 +145,4 @@ fn observed_values(status: &Status) -> Table {
         }),
         ..DeviceConfig::default()
     }))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn observed_voice_value_is_only_sent_to_restore_a_change() {
-        let on = Value::Boolean(true);
-        let off = Value::Boolean(false);
-        let mut saved = Saved {
-            value: Some(on.clone()),
-            sent: false,
-        };
-        assert_eq!(saved.choose(Some(&on), None), Some(settings::unset()));
-        assert_eq!(saved.choose(None, None), None);
-        assert_eq!(saved.choose(Some(&off), None), None);
-        assert_eq!(saved.choose(None, None), Some(on));
-    }
 }

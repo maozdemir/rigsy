@@ -31,6 +31,7 @@ fn full() -> Profile {
     p.devices.insert(
         "pulsefire-dart".into(),
         DeviceConfig {
+            pointer_fields: None,
             lighting: Some(lighting),
             onboard: Some(OnboardLighting::default()),
             pointer: Some(Pointer::default()),

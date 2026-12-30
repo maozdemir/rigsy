@@ -7,13 +7,14 @@ use toml::{Table, Value};
 
 use crate::{profile::Profile, protocol::dart::Macro};
 
+mod edits;
 mod foreground;
-mod hardware;
-mod settings;
+pub(crate) mod hardware;
+pub(crate) mod settings;
 mod state;
 
+pub use edits::{set_for, set_for_settings, set_for_with_everywhere, EditError, EverywhereValue};
 pub use foreground::{watch_foreground, ForegroundEvent, ForegroundSource};
-pub use hardware::DeviceBaselines;
 pub use settings::Setting;
 pub use state::{AppInfo, Controller, Foreground, Transition};
 
@@ -26,7 +27,7 @@ pub struct App {
     pub enabled: bool,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub devices: BTreeMap<String, Table>,
-    /// The existing profile-wide macro library is overridden as one unit.
+    /// Macros added or replaced by name in this app.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub macros: Option<Vec<Macro>>,
     #[serde(flatten)]
@@ -100,6 +101,11 @@ fn index(profile: &Profile, scope: &Scope) -> Result<usize, String> {
 
 /// Resolve the selected scope, including a disabled app when editing it.
 pub fn effective(profile: &Profile, scope: &Scope) -> Result<Profile, String> {
+    Ok(resolve(profile, entry(profile, scope)?).0)
+}
+
+fn resolve(profile: &Profile, app: Option<&App>) -> (Profile, Vec<String>) {
+    let mut warnings = Vec::new();
     let mut resolved = Profile {
         name: profile.name.clone(),
         apps: profile.apps.clone(),
@@ -108,87 +114,65 @@ pub fn effective(profile: &Profile, scope: &Scope) -> Result<Profile, String> {
         extra: profile.extra.clone(),
         app_settings: Vec::new(),
     };
-    if let Some(app) = entry(profile, scope)? {
-        for (id, patch) in &app.devices {
-            match settings::overlay(resolved.devices.get(id), patch)
-                .map_err(|e| format!("{id}: {e}"))?
-            {
-                Some(device) => {
-                    resolved.devices.insert(id.clone(), device);
-                }
-                None => {
-                    resolved.devices.remove(id);
-                }
+    if let Some(app) = app {
+        use crate::protocol::dart::{Binding, Button};
+        for item in app.macros.iter().flatten() {
+            if let Some(existing) = resolved.macros.iter_mut().find(|m| m.name == item.name) {
+                *existing = item.clone();
+            } else {
+                resolved.macros.push(item.clone());
             }
         }
-        if let Some(macros) = &app.macros {
-            resolved.macros.clone_from(macros);
-        }
-    }
-    Ok(resolved)
-}
-
-pub fn set_for(profile: &mut Profile, scope: &Scope, edited: &Profile) -> Result<(), String> {
-    set_for_settings(profile, scope, edited, &[])
-}
-
-/// In an app scope, edit only the listed settings when the list is non-empty,
-/// retaining even values equal to Everywhere. An empty list infers edits.
-/// The device ID is ignored for the profile-wide macro library.
-pub fn set_for_settings(
-    profile: &mut Profile,
-    scope: &Scope,
-    edited: &Profile,
-    touched: &[(&str, Setting)],
-) -> Result<(), String> {
-    let mut changed = profile.clone();
-    if *scope == Scope::Everywhere {
-        changed.devices.clone_from(&edited.devices);
-        changed.macros.clone_from(&edited.macros);
-    } else {
-        let i = index(profile, scope)?;
-        let old = effective(profile, scope)?;
-        let app = &mut changed.app_settings[i];
-        let ids: BTreeSet<_> = old
-            .devices
-            .keys()
-            .chain(edited.devices.keys())
-            .map(String::as_str)
-            .chain(touched.iter().map(|&(id, _)| id))
-            .collect();
-        for id in ids {
-            let before = settings::snapshot(old.devices.get(id));
-            let after = settings::snapshot(edited.devices.get(id));
-            let base = settings::snapshot(profile.devices.get(id));
-            let patch = app.devices.entry(id.into()).or_default();
-            for key in settings::keys() {
-                let explicit = touched
-                    .iter()
-                    .any(|&(device, setting)| device == id && setting.key() == key);
-                if explicit || (touched.is_empty() && before.get(key) != after.get(key)) {
-                    if !explicit && base.get(key) == after.get(key) {
-                        patch.remove(key);
-                    } else {
-                        patch.insert(
-                            key.into(),
-                            after.get(key).cloned().unwrap_or_else(settings::unset),
-                        );
+        for (id, patch) in &app.devices {
+            let base = profile.devices.get(id);
+            let device = match settings::overlay(base, patch) {
+                Ok(device) => device,
+                Err(error) => {
+                    warnings.push(format!("{id}: {error}"));
+                    continue;
+                }
+            };
+            if let Some(mut device) = device {
+                if let Some(buttons) = &mut device.buttons {
+                    for button in Button::ALL {
+                        if let Binding::Macro(name) = buttons.get(button) {
+                            let valid = resolved.macros.iter().any(|m| m.name == *name && m.problem().is_none());
+                            if !valid {
+                                warnings.push(format!("{id}: dropped {} binding for macro {name}.", button.label()));
+                                *buttons.get_mut(button) = base.and_then(|d| d.buttons.as_ref())
+                                    .map(|b| b.get(button))
+                                    .filter(|binding| !matches!(binding, Binding::Macro(_)))
+                                    .cloned().unwrap_or(Binding::Disabled);
+                            }
+                        }
                     }
                 }
+                let validation = Profile {
+                    devices: [(id.clone(), device.clone())].into(),
+                    macros: resolved.macros.clone(),
+                    ..Profile::default()
+                };
+                if let Err(error) = validation.validate_settings() {
+                    warnings.push(error);
+                    continue;
+                }
+                resolved.devices.insert(id.clone(), device);
+            } else {
+                resolved.devices.remove(id);
             }
         }
-        app.devices.retain(|_, patch| !patch.is_empty());
-        let macros_touched = touched
-            .iter()
-            .any(|&(_, setting)| setting == Setting::Macros);
-        if macros_touched || (touched.is_empty() && edited.macros != old.macros) {
-            app.macros =
-                (macros_touched || edited.macros != profile.macros).then(|| edited.macros.clone());
+        // An app macro can also affect an inherited binding. Ignore invalid
+        // replacements so the Everywhere binding remains usable.
+        for item in &mut resolved.macros {
+            if item.problem().is_some() {
+                if let Some(base) = profile.macros.iter().find(|base| base.name == item.name) {
+                    warnings.push(format!("Ignored invalid replacement for macro {}.", item.name));
+                    *item = base.clone();
+                }
+            }
         }
     }
-    changed.validate()?;
-    *profile = changed;
-    Ok(())
+    (resolved, warnings)
 }
 
 pub fn everywhere_value(profile: &Profile, device: &str, setting: Setting) -> Option<Value> {
@@ -288,6 +272,8 @@ pub fn copy_from(profile: &mut Profile, destination: &Scope, source: &Scope) -> 
 
 pub fn rename(profile: &mut Profile, scope: &Scope, name: &str) -> Result<Scope, String> {
     let name = name.trim();
+    let i = index(profile, scope)?;
+    check_name(profile, name, Some(i))?;
     change_app(profile, scope, |app| app.name = name.into())?;
     Ok(Scope::App(name.into()))
 }
@@ -308,24 +294,47 @@ pub fn add(
     exes: impl IntoIterator<Item = impl AsRef<str>>,
 ) -> Result<Scope, String> {
     let name = name.trim();
+    check_name(profile, name, None)?;
     let mut changed = profile.clone();
-    changed.app_settings.push(App::new(name, exes));
+    let app = App::new(name, exes);
+    for exe in &app.exe_names {
+        if let Some(other) = profile.app_settings.iter().find(|other|
+            other.exe_names.iter().any(|name| name.eq_ignore_ascii_case(exe)))
+        {
+            return Err(format!("{exe} is already assigned to {}.", other.name));
+        }
+    }
+    changed.app_settings.push(app);
     changed.validate()?;
     *profile = changed;
     Ok(Scope::App(name.into()))
 }
 
-pub(crate) fn validate(profile: &Profile) -> Result<(), String> {
-    let mut names = BTreeSet::new();
-    for app in &profile.app_settings {
-        if app.name.trim().is_empty() || !names.insert(app.name.to_lowercase()) {
-            return Err("Each app needs a different name.".into());
-        }
-        effective(profile, &Scope::App(app.name.clone()))?
-            .validate_settings()
-            .map_err(|error| format!("{}: {error}", app.name))?;
+fn check_name(profile: &Profile, name: &str, skip: Option<usize>) -> Result<(), String> {
+    if name.trim().is_empty() || profile.app_settings.iter().enumerate().any(|(i, app)| {
+        Some(i) != skip && app.name.to_lowercase() == name.to_lowercase()
+    }) {
+        return Err("Each app needs a different name.".into());
     }
     Ok(())
+}
+
+/// Warnings for enabled app overrides that cannot be used.
+pub fn warnings(profile: &Profile) -> Vec<String> {
+    profile.app_settings.iter().enumerate().filter(|(_, app)| app.enabled).flat_map(|(i, app)| {
+        let mut messages = resolve(profile, Some(app)).1;
+        if let Err(error) = check_name(profile, &app.name, Some(i)) {
+            messages.push(error);
+        }
+        for (other_id, other) in profile.app_settings.iter().enumerate() {
+            if i != other_id && other.enabled {
+                for exe in app.exe_names.iter().filter(|exe| other.exe_names.contains(exe)) {
+                    messages.push(format!("{exe} is also assigned to {}.", other.name));
+                }
+            }
+        }
+        messages.into_iter().map(|warning| format!("{}: {warning}", app.name))
+    }).collect()
 }
 
 fn matching(profile: &Profile, exe: &str) -> Scope {

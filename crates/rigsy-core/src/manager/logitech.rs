@@ -157,6 +157,7 @@ struct Slot {
     cache: Cache,
     client: Option<(Arc<Device>, Receiver<Cmd>)>,
     desired: LivePointer,
+    scope: slot_scope::Scope,
     reapply: bool,
     retry_at: Instant,
     live_at: Instant,
@@ -171,6 +172,7 @@ impl Slot {
             cache: Cache::default(),
             client: None,
             desired: LivePointer::default(),
+            scope: slot_scope::Scope::default(),
             reapply: false,
             retry_at: now,
             live_at: now,
@@ -246,6 +248,7 @@ impl Slot {
         }
         self.client = publish(shared, &mut devices, path, model, name, status);
         self.desired = LivePointer::default();
+        self.scope = slot_scope::Scope::default();
         self.reapply = false;
         self.live_at = Instant::now() + LIVE;
         self.battery_at = Instant::now() + BATTERY;
@@ -260,7 +263,10 @@ impl Slot {
         let mut retry = LivePointer::default();
         for cmd in rx.try_iter() {
             match cmd {
+                #[cfg(test)]
                 Cmd::Configure(config, _) => desired = config.live_pointer.unwrap_or_default(),
+                Cmd::Scoped(plan) => self.scope.accept(plan),
+                Cmd::Restore(done) => self.scope.restore(done),
                 Cmd::RetryLivePointer(values) => {
                     retry.dpi = values.dpi.or(retry.dpi);
                     retry.interval_ms = values.interval_ms.or(retry.interval_ms);
@@ -268,11 +274,14 @@ impl Slot {
                 _ => {}
             }
         }
-        let before = std::mem::replace(&mut self.desired, desired);
         if !self.ready() {
+            self.desired = desired;
+            self.scope.finish();
             return;
         }
         let mut status = device.status();
+        desired = self.scope.resolve(&status, self.reapply).unwrap_or(desired);
+        let before = std::mem::replace(&mut self.desired, desired);
         if device.model.has_live_pointer() {
             let reapply = std::mem::take(&mut self.reapply);
             if desired.dpi.is_none() {
@@ -308,9 +317,13 @@ impl Slot {
             self.battery_at = now + BATTERY;
             let _ = self.run(io, |s| read_battery(s, &mut status));
         }
+        self.scope.confirm(desired, &status);
+        self.scope.finish();
         *device.status.write().unwrap() = status;
     }
 }
+
+mod slot_scope;
 
 fn publish(
     shared: &Shared,
@@ -346,7 +359,7 @@ fn publish(
         tx: Mutex::new(tx),
         worker: Mutex::new(None),
     });
-    configure(&device, &shared.profile.lock().unwrap());
+    shared.selection.lock().unwrap().send(&device);
     devices.push(device.clone());
     Some((device, rx))
 }

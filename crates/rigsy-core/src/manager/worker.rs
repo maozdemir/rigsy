@@ -2,6 +2,7 @@ use super::*;
 
 mod universal_write;
 mod pointer;
+mod scope;
 
 pub(super) struct Worker {
     model: &'static Model,
@@ -9,6 +10,7 @@ pub(super) struct Worker {
     status: Arc<RwLock<Status>>,
     config: DeviceConfig,
     macros: Vec<Macro>,
+    plan: Option<Box<scoped::Plan>>,
     epoch: Instant,
     last_sent: Vec<Rgb>,
     last_frame_at: Option<Instant>,
@@ -28,6 +30,7 @@ impl Worker {
             status,
             config: DeviceConfig::default(),
             macros: Vec::new(),
+            plan: None,
             epoch: Instant::now(),
             last_sent: Vec::new(),
             last_frame_at: None,
@@ -59,25 +62,26 @@ impl Worker {
             let wait = next_frame.saturating_duration_since(Instant::now());
             match rx.recv_timeout(wait) {
                 Ok(Cmd::Stop) | Err(RecvTimeoutError::Disconnected) => return Ok(()),
-                Ok(Cmd::Configure(c, m)) => {
-                    // Sliders produce a burst of these; only the newest counts.
-                    let (mut c, mut m, mut after) = (c, m, None);
+                Ok(Cmd::Scoped(mut plan)) => {
+                    let mut after = None;
                     while let Ok(next) = rx.try_recv() {
                         match next {
-                            Cmd::Configure(c2, m2) => (c, m) = (c2, m2),
-                            other => {
-                                after = Some(other);
+                            Cmd::Scoped(new) => plan = new,
+                            command => {
+                                after = Some(command);
                                 break;
                             }
                         }
                     }
-                    self.configure(*c, m)?;
+                    self.accept(plan)?;
                     match after {
                         Some(Cmd::Stop) => return Ok(()),
-                        Some(cmd) => self.act(cmd)?,
+                        Some(command) => self.act(command)?,
                         None => {}
                     }
                 }
+                #[cfg(test)]
+                Ok(Cmd::Configure(config, macros)) => self.configure(*config, macros)?,
                 Ok(cmd) => self.act(cmd)?,
                 Err(RecvTimeoutError::Timeout) => {
                     next_frame = Instant::now() + frame_time;
@@ -87,12 +91,17 @@ impl Worker {
                         self.update_audio()?;
                     }
                     if std::mem::take(&mut self.woke) {
-                        self.resend()?;
+                        if self.plan.is_some() {
+                            self.configure_base(true)?;
+                        } else {
+                            self.resend()?;
+                        }
                         if let Some(minutes) = self.pending_auto_off.take() {
                             self.act(Cmd::Headset(Setting::AutoOff(minutes)))?;
                         }
                         next_ask = Instant::now();
                     }
+                    self.resolve_plan()?;
                     if Instant::now() >= next_ask {
                         next_ask = Instant::now() + ASK_EVERY;
                         let ask = if self.model.protocol == Protocol::Dart {
@@ -173,15 +182,12 @@ impl Worker {
                     Setting::Band { .. } | Setting::Filters(_) => return Ok(()),
                 });
             }
-            Cmd::SaveOnboard if self.model.has_pointer_settings() => {
-                let mut out = vec![dart::onboard_lighting(&self.config.onboard.unwrap_or_default())];
-                out.extend(self.pointer_reports(None));
-                out.push(dart::save());
-                self.send(out)?;
-                // Back to live colours on the next tick.
-                self.last_sent.clear();
-                self.status.write().unwrap().saves += 1;
+            Cmd::Restore(done) => {
+                let result = self.restore();
+                let _ = done.send(());
+                result?;
             }
+            Cmd::SaveOnboard if self.model.has_pointer_settings() => self.save_onboard()?,
             _ => {}
         }
         Ok(())
@@ -193,12 +199,12 @@ impl Worker {
         if self.model.has_pointer_settings() {
             let mut out = self.pointer_reports(Some((&old, &old_macros)));
             // Buttons no longer managed go back to what they do out of the box.
-            if old.buttons.is_some() && self.config.buttons.is_none() {
+            if self.plan.is_none() && old.buttons.is_some() && self.config.buttons.is_none() {
                 for b in Button::ALL {
                     out.extend(dart::bind(b, &b.default_binding(), &[]));
                 }
             }
-            if let Some(p) = &self.config.pointer {
+            if let Some(p) = self.config.pointer.as_ref().filter(|_| self.config.pointer_fields.is_none_or(|f| f.dpi)) {
                 self.status.write().unwrap().active_stage = Some(p.active_stage as u8);
             }
             self.send(out)?;
@@ -216,6 +222,7 @@ impl Worker {
                 self.act(Cmd::Headset(s))?;
             }
         }
+        self.status.write().unwrap().controlled_lighting.clone_from(&self.config.lighting);
         if self.config.lighting.is_none() {
             self.last_sent.clear();
             self.status.write().unwrap().frame.clear();
@@ -238,6 +245,9 @@ impl Worker {
     }
 
     fn light(&mut self) -> Result<(), TransportError> {
+        if self.plan.is_some() && self.status.read().unwrap().link != Link::Ready {
+            return Ok(());
+        }
         let Some(l) = self.config.lighting.as_ref().filter(|_| self.model.has_lights()) else {
             return Ok(());
         };

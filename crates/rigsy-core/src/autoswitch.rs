@@ -1,5 +1,6 @@
 //! Picking a profile from the programs that are running.
 
+#[cfg(not(windows))]
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, RefreshKind, System};
 
 use crate::profile::Profile;
@@ -10,6 +11,25 @@ impl Watcher {
     /// Lower-case names of running programs, sorted and without repeats. Empty
     /// where the platform will not list processes.
     pub fn running(&self) -> Vec<String> {
+        let mut names = running_names();
+        names.sort();
+        names.dedup();
+        names
+    }
+}
+
+#[cfg(windows)]
+fn running_names() -> Vec<String> {
+    let mut names = Vec::new();
+    let _ = crate::process_snapshot::visit(|_, name| {
+        names.push(name.to_lowercase());
+        false
+    });
+    names
+}
+
+#[cfg(not(windows))]
+fn running_names() -> Vec<String> {
         // Listed afresh each time: a kept `System` never notices a process that
         // changes its name, as a launcher script does when it becomes the game.
         let Ok(mut system) = System::new_with_specifics(RefreshKind::nothing()) else {
@@ -20,17 +40,13 @@ impl Watcher {
             true,
             ProcessRefreshKind::nothing(),
         );
-        let mut names: Vec<String> = system
+        system
             .processes()
             .values()
             // Linux lists every thread as a process of its own.
             .filter(|p| p.thread_kind().is_none())
             .map(|p| p.name().to_string_lossy().to_lowercase())
-            .collect();
-        names.sort();
-        names.dedup();
-        names
-    }
+            .collect()
 }
 
 /// Linux cuts process names off at this many bytes.

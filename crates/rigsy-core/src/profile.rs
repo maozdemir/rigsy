@@ -259,6 +259,15 @@ pub struct LivePointer {
     pub interval_ms: Option<u8>,
 }
 
+/// The Dart pointer values present in a sparse profile. Older profiles with a
+/// pointer section manage all three values.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PointerFields {
+    pub dpi: bool,
+    pub poll_rate: bool,
+    pub low_battery_warning: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct DeviceConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -267,6 +276,8 @@ pub struct DeviceConfig {
     pub onboard: Option<OnboardLighting>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pointer: Option<Pointer>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pointer_fields: Option<PointerFields>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live_pointer: Option<LivePointer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -300,55 +311,9 @@ impl Profile {
         Profile { name: name.into(), ..Default::default() }
     }
 
-    /// Checks what serde cannot, so hand-edited and imported files are safe.
-    pub fn validate(&self) -> Result<(), String> {
-        if slug(&self.name).is_empty() {
-            return Err("A profile needs a name with at least one letter or digit.".into());
-        }
-        self.validate_settings()?;
-        crate::apps::validate(self)
-    }
-
-    pub(crate) fn validate_settings(&self) -> Result<(), String> {
-        for (id, d) in &self.devices {
-            if let Some(sound) = &d.sound {
-                sound.validate().map_err(|e| format!("{id}: {e}"))?;
-            }
-            if let Some(b) = &d.buttons {
-                if !b.has_left_click() {
-                    return Err(format!("{id}: keep a left click on at least one button."));
-                }
-                for button in Button::ALL {
-                    if let Binding::Macro(name) = b.get(button) {
-                        if !button.takes_macro() {
-                            return Err(format!("{id}: the {} cannot hold a macro.", button.label().to_lowercase()));
-                        }
-                        match self.macros.iter().find(|m| m.name == *name) {
-                            None => return Err(format!("{id}: there is no macro named \"{name}\".")),
-                            Some(m) => {
-                                if let Some(p) = m.problem() {
-                                    return Err(format!("Macro \"{name}\": {p}"));
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            if let Some(c) = d.headset.as_ref().and_then(|h| h.equalizer) {
-                // Written so that NaN fails too.
-                if !c.iter().all(|g| g.abs() <= GAIN_MAX) {
-                    return Err(format!("{id}: equaliser bands go from -{GAIN_MAX} to +{GAIN_MAX} dB."));
-                }
-            }
-            if let Some(p) = &d.pointer {
-                if !p.stages.get(p.active_stage).is_some_and(|s| s.enabled) {
-                    return Err(format!("{id}: the active DPI stage must be one that is on."));
-                }
-            }
-        }
-        Ok(())
-    }
 }
+
+mod validation;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Settings {

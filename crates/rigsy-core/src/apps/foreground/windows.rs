@@ -31,7 +31,7 @@ use windows::{
                 DispatchMessageW, EnumChildWindows, EnumWindows, GetClassNameW,
                 GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, IsWindowVisible,
                 PeekMessageW, PostThreadMessageW, EVENT_SYSTEM_FOREGROUND, MSG, PM_NOREMOVE,
-                WINEVENT_OUTOFCONTEXT, WM_QUIT,
+                KillTimer, SetTimer, WINEVENT_OUTOFCONTEXT, WM_QUIT, WM_TIMER,
             },
         },
     },
@@ -105,19 +105,25 @@ impl Watch {
                     )
                 };
                 record(unsafe { GetForegroundWindow() });
-                if !hook.is_invalid() {
+                let timer = unsafe { SetTimer(None, 0, 1000, None) };
+                if timer != 0 {
                     loop {
                         // The out-of-context callback is delivered while the queue is pumped.
                         let result = unsafe { GetMessageW(&mut message, None, 0, 0) }.0;
                         if result <= 0 {
-                            let _ = unsafe { UnhookWinEvent(hook) };
-                            if result == 0 {
-                                return;
-                            }
                             break;
+                        }
+                        if message.message == WM_TIMER && message.wParam.0 == timer {
+                            record(unsafe { GetForegroundWindow() });
                         }
                         unsafe { DispatchMessageW(&message) };
                     }
+                }
+                if timer != 0 {
+                    let _ = unsafe { KillTimer(None, timer) };
+                }
+                if !hook.is_invalid() {
+                    let _ = unsafe { UnhookWinEvent(hook) };
                 }
                 while !quit.load(Ordering::Acquire) {
                     thread::park_timeout(Duration::from_secs(1));
@@ -270,7 +276,12 @@ fn classify(hwnd: HWND, system: &Path) -> (Foreground, bool) {
     if rigsy(&name) {
         return (Foreground::Rigsy, false);
     }
-    if system_app && shell_overlay(hwnd, &name) {
+    let game_bar = matches!(name.as_str(), "gamebar.exe" | "gamebarftserver.exe"
+        | "gamebarpresencewriter.exe")
+        && (system_app || path.ancestors().any(|part| part.file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.to_ascii_lowercase().starts_with("microsoft.xboxgamingoverlay_"))));
+    if game_bar || system_app && shell_overlay(hwnd, &name) {
         return (Foreground::Overlay, false);
     }
     let display = version::description(&path).unwrap_or_else(|| {
@@ -286,6 +297,7 @@ fn shell_overlay(hwnd: HWND, exe: &str) -> bool {
     if matches!(
         exe,
         "shellexperiencehost.exe"
+            | "shellhost.exe"
             | "startmenuexperiencehost.exe"
             | "textinputhost.exe"
             | "searchhost.exe"

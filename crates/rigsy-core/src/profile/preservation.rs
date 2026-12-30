@@ -22,7 +22,13 @@ fn remainder(raw: Value, known: &Value) -> Option<Value> {
             let extras: Vec<_> = raw
                 .into_iter()
                 .zip(known)
-                .map(|(raw, known)| remainder(raw, known))
+                .map(|(raw, known)| {
+                    let mut extra = remainder(raw, known)?;
+                    if let (Some(table), Some(name)) = (extra.as_table_mut(), known.get("name")) {
+                        table.insert("name".into(), name.clone());
+                    }
+                    Some(extra)
+                })
                 .collect();
             extras.iter().any(Option::is_some).then(|| {
                 Value::Array(
@@ -38,21 +44,44 @@ fn remainder(raw: Value, known: &Value) -> Option<Value> {
 }
 
 pub(super) fn keep(known: &mut Table, extras: &Table) {
+    keep_at(known, extras, &[]);
+}
+
+fn keep_at(known: &mut Table, extras: &Table, path: &[&str]) {
     for (key, value) in extras {
         if let Some(existing) = known.get_mut(key) {
-            merge(existing, value);
-        } else {
+            let mut child = path.to_vec();
+            child.push(key);
+            merge(existing, value, &child);
+        } else if !removed_section(path, key) {
             known.insert(key.clone(), value.clone());
         }
     }
 }
 
-fn merge(known: &mut Value, extra: &Value) {
+fn removed_section(path: &[&str], key: &str) -> bool {
+    match path {
+        [] => matches!(key, "devices" | "app_settings" | "macros"),
+        ["devices"] => true,
+        ["devices", _] => matches!(key, "headset" | "sound" | "live_pointer" |
+            "lighting" | "onboard" | "buttons" | "pointer" | "pointer_fields"),
+        _ => false,
+    }
+}
+
+fn merge(known: &mut Value, extra: &Value, path: &[&str]) {
     match (known, extra) {
-        (Value::Table(known), Value::Table(extra)) => keep(known, extra),
+        (Value::Table(known), Value::Table(extra)) => keep_at(known, extra, path),
         (Value::Array(known), Value::Array(extra)) => {
-            for (known, extra) in known.iter_mut().zip(extra) {
-                merge(known, extra);
+            for (index, item) in known.iter_mut().enumerate() {
+                let extra = if let Some(name) = item.get("name") {
+                    extra.iter().find(|candidate| candidate.get("name") == Some(name))
+                } else {
+                    extra.get(index)
+                };
+                if let Some(extra) = extra {
+                    merge(item, extra, path);
+                }
             }
         }
         _ => {}

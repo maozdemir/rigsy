@@ -50,6 +50,7 @@ pub struct Controller {
     lost_since: Option<Duration>,
     hold_since: Option<Duration>,
     edit_scope: Option<Scope>,
+    leaving_edit: bool,
 }
 
 impl Controller {
@@ -98,6 +99,18 @@ impl Controller {
             Foreground::Unknown => self.recent_app = None,
             Foreground::Overlay => {}
         }
+        if self.foreground == Foreground::Rigsy {
+            self.leaving_edit = self.edit_scope.is_some();
+        }
+        if self.leaving_edit && !foreground.holds_settings() {
+            self.leaving_edit = false;
+            let returning = matches!(&foreground, Foreground::App(app) if self.active.as_ref()
+                .is_some_and(|exe| matching(profile, exe) == matching(profile, &app.exe)));
+            if !returning {
+                self.active = None;
+                self.lost_since = None;
+            }
+        }
         self.foreground = foreground;
         self.advance(profile, now);
     }
@@ -129,7 +142,7 @@ impl Controller {
 
     pub fn active_scope(&mut self, profile: &Profile, now: Duration) -> Scope {
         self.advance(profile, now);
-        if self.foreground == Foreground::Rigsy {
+        if self.foreground == Foreground::Rigsy || self.leaving_edit {
             if let Some(scope) = &self.edit_scope {
                 if entry(profile, scope).is_ok() {
                     return scope.clone();
@@ -164,16 +177,16 @@ impl Transition {
         {
             return None;
         }
-        fn sound_switches(profile: &Profile) -> (bool, bool) {
+        fn sound_switches(profile: &Profile) -> (bool, bool, bool) {
             profile
                 .devices
                 .get(engine::DEVICE)
                 .and_then(|d| d.sound.as_ref())
-                .map_or((false, false), |sound: &SoundPrefs| {
-                    (sound.surround == Some(true), sound.mic_active())
+                .map_or((false, false, false), |sound: &SoundPrefs| {
+                    (sound.surround == Some(true), sound.mic_active(), sound.active())
                 })
         }
-        let slow = previous.map_or((false, false), sound_switches) != sound_switches(&profile);
+        let slow = previous.map_or((false, false, false), sound_switches) != sound_switches(&profile);
         Some(Self { profile, slow })
     }
 }

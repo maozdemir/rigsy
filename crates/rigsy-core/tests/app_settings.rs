@@ -11,6 +11,9 @@ fn profile_with_app() -> (Profile, Scope) {
     (profile, Scope::App("Game".into()))
 }
 
+#[path = "app_settings/regressions.rs"]
+mod regressions;
+
 #[test]
 fn edits_round_trip_without_changing_everywhere() {
     for base in [None, Some(false), Some(true)] {
@@ -109,8 +112,10 @@ fn foreground_dwell_grace_and_preview_use_injected_time() {
         controller.active_scope(&profile, ms(3001)),
         Scope::Everywhere
     );
-    controller.observe(&profile, Foreground::Unknown, ms(3002));
-    assert_eq!(controller.active_scope(&profile, ms(4501)), game);
+    controller.observe(&profile, Foreground::Overlay, ms(3002));
+    assert_eq!(controller.active_scope(&profile, ms(3002)), Scope::Everywhere);
+    controller.observe(&profile, Foreground::Unknown, ms(3003));
+    assert_eq!(controller.active_scope(&profile, ms(4501)), Scope::Everywhere);
     assert_eq!(
         controller.active_scope(&profile, ms(4502)),
         Scope::Everywhere

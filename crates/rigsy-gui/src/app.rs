@@ -7,7 +7,7 @@ impl App {
         let store = Store::open(dir);
         let mut settings = store.settings();
         let (mut list, bad) = store.load_all();
-        let mut problems: Vec<_> = bad.iter().map(|e| format!("Can't read profile. {e}")).collect();
+        let mut problems: Vec<_> = bad.iter().map(ToString::to_string).collect();
         if list.is_empty() {
             let mut p = Profile::new("Default");
             if demo {
@@ -28,6 +28,14 @@ impl App {
         let current = list.iter().position(|p| p.name == settings.active).unwrap_or(0);
         settings.active = list[current].name.clone();
         let manager = Manager::start(if demo { Source::Demo } else { Source::Usb });
+        #[cfg(windows)]
+        let manager = {
+            let mut manager = manager;
+            if let Err(error) = manager.watch_session_end() {
+                problems.push(format!("Can't listen for Windows sign-out. {error}"));
+            }
+            manager
+        };
         manager.apply(&list[current]);
         let sound = rigsy_core::engine::Engine::start(demo);
         sound.apply(&list[current]);

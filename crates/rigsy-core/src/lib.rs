@@ -22,6 +22,8 @@ pub mod keys;
 pub mod layout;
 pub mod manager;
 pub mod pictures;
+#[cfg(windows)]
+mod process_snapshot;
 pub mod profile;
 pub mod protocol;
 mod shell_colour;

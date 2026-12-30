@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use toml::{Table, Value};
 
-use crate::profile::{DeviceConfig, Pointer};
+use crate::profile::{DeviceConfig, Pointer, PointerFields};
 
 macro_rules! settings {
     ($($name:ident => $key:literal, $label:literal;)*) => {
@@ -80,6 +80,17 @@ pub(super) fn snapshot(config: Option<&DeviceConfig>) -> Table {
     let plain = Table::try_from(config).expect("device settings are TOML values");
     let mut values = Table::new();
     for key in keys() {
+        if let Some(fields) = config.pointer_fields {
+            let managed = match key {
+                "pointer.dpi" => fields.dpi,
+                "pointer.poll_rate" => fields.poll_rate,
+                "pointer.low_battery_warning" => fields.low_battery_warning,
+                _ => true,
+            };
+            if !managed {
+                continue;
+            }
+        }
         let value = match key {
             "@device" => plain.is_empty().then_some(Value::Boolean(true)),
             "pointer.dpi" => config.pointer.as_ref().map(|p| {
@@ -159,6 +170,16 @@ pub(super) fn overlay(
                 }
             }
         }
+    }
+    let pointer = PointerFields {
+        dpi: values.contains_key(Setting::Dpi.key()),
+        poll_rate: values.contains_key(Setting::PollRate.key()),
+        low_battery_warning: values.contains_key(Setting::LowBatteryWarning.key()),
+    };
+    if (pointer.dpi || pointer.poll_rate || pointer.low_battery_warning)
+        && !(pointer.dpi && pointer.poll_rate && pointer.low_battery_warning)
+    {
+        plain.insert("pointer_fields".into(), Value::try_from(pointer).map_err(|e| e.to_string())?);
     }
     let keep_empty = values.remove("@device").is_some();
     let front = values.remove("sound.front_width");

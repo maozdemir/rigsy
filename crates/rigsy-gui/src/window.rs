@@ -122,8 +122,10 @@ impl eframe::App for App {
 
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         self.profiles_ui.updates = None;
-        self.sound.request_stop();
         self.commit();
+        self.sound.restore(&self.saved, Duration::from_millis(750));
+        self.manager.shutdown();
+        self.sound.request_stop();
     }
 }
 

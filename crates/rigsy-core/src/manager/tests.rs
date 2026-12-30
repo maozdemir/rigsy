@@ -1,4 +1,6 @@
 use super::{worker::headset_questions, *};
+
+mod per_app;
 use crate::{
     effects::Effect,
     profile::Pointer,

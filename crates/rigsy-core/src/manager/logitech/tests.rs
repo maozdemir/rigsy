@@ -281,3 +281,47 @@ fn receiver_disconnect_carries_a_protocol_byte_and_is_routed_by_slot() {
     io.drain().unwrap();
     assert_eq!(io.events, [None, None, None, Some(false), None, None]);
 }
+
+#[test]
+fn app_dpi_restores_everywhere_and_uses_idle_device_readings() {
+    let shared = Shared::default();
+    let mut slot = Slot::new(Target::ReceiverSlot(1));
+    let mut mouse = Mouse::default();
+    let mut base = Profile::new("Everywhere");
+    let mut app = base.clone();
+    base.devices.insert(catalog::G502_X.into(), profile(Some(1400), None));
+    app.devices.insert(catalog::G502_X.into(), profile(Some(2000), None));
+    shared.selection.lock().unwrap().profiles = Some((base, app.clone()));
+
+    let device = start(&mut slot, &shared, &mut mouse);
+    slot.tick(&mut mouse, Instant::now());
+    assert_eq!(mouse.sim.dpi, 1400);
+    slot.tick(&mut mouse, Instant::now());
+    assert_eq!(mouse.sim.dpi, 2000);
+    let (done, result) = mpsc::channel();
+    device.send(Cmd::Restore(done));
+    slot.tick(&mut mouse, Instant::now());
+    result.try_recv().unwrap();
+    assert_eq!(mouse.sim.dpi, 1400);
+
+    let base = Profile::new("Everywhere");
+    {
+        let mut selection = shared.selection.lock().unwrap();
+        selection.profiles = Some((base.clone(), base.clone()));
+        selection.send(&device);
+    }
+    slot.tick(&mut mouse, Instant::now());
+    mouse.sim.dpi = 1500;
+    slot.tick(&mut mouse, Instant::now() + LIVE);
+    {
+        let mut selection = shared.selection.lock().unwrap();
+        selection.profiles = Some((base, app));
+        selection.send(&device);
+    }
+    slot.tick(&mut mouse, Instant::now() + LIVE);
+    assert_eq!(mouse.sim.dpi, 2000);
+    let (done, _) = mpsc::channel();
+    device.send(Cmd::Restore(done));
+    slot.tick(&mut mouse, Instant::now() + LIVE);
+    assert_eq!(mouse.sim.dpi, 1500);
+}
