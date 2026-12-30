@@ -6,7 +6,6 @@ use rigsy_core::{
     profile::Pointer,
     protocol::{
         dart::{DPI_MAX, DPI_MIN, DPI_STEP},
-        headset::Setting,
         hidpp::DpiValue,
         Protocol,
     },
@@ -45,23 +44,25 @@ impl App {
             })
             .collect();
         let sound = self.sound.status();
-        let profile = &mut self.list[self.current];
+        let before = self.selected_profile();
         let selected = device_grid(ui, &panels, |index, controls| {
             let (device, status) = &connected[index];
-            let before = profile.devices.get(&device.id).cloned().unwrap_or_default();
-            let mut config = before.clone();
-            controls.with_id((&profile.name, &device.id), |controls| {
-                quick_controls(
-                    controls,
-                    &mut self.home_edits,
-                    &mut config,
-                    device,
-                    status,
-                    &sound,
-                );
+            let mut config = before.devices.get(&device.id).cloned().unwrap_or_default();
+            let action = controls.with_ui(|ui| {
+                self.scope_rows(ui, &device.id, |app, ui| {
+                    QuickControls::show(ui, |controls| controls.with_id((&before.name, &device.id), |controls| {
+                        quick_controls(controls, &mut app.home_edits, &mut config, device, status, &sound);
+                    }));
+                }).1
             });
-            if config != before {
-                put_config(profile, &device.id, config);
+            let changed = before.devices.get(&device.id)
+                .map_or(config != DeviceConfig::default(), |old| *old != config);
+            if changed || action.is_some() {
+                let mut edited = before.clone();
+                if changed {
+                    put_config(&mut edited, &device.id, config);
+                }
+                self.edit_scoped(&device.id, status, &before, edited, action);
             }
         });
         if let Some(index) = selected {
@@ -127,6 +128,9 @@ fn quick_controls(
     if d.model.has_live_pointer() {
         live_dpi(rows, edits, config, d, st);
         remaining -= 1;
+        if crate::live_pointer::quick_rate(rows, edits, config, &st.live_pointer) {
+            remaining -= 1;
+        }
     } else if d.model.has_pointer_settings() {
         stage_dpi(rows, edits, config, st);
         remaining -= 1;
@@ -238,16 +242,16 @@ fn stage_dpi(
     config: &mut DeviceConfig,
     st: &Status,
 ) {
-    let stage = st
-        .active_stage
-        .map(usize::from)
-        .or_else(|| config.pointer.as_ref().map(|p| p.active_stage))
+    let stage = config.pointer.as_ref()
+        .filter(|_| config.pointer_fields.is_none_or(|fields| fields.dpi))
+        .map(|p| p.active_stage)
+        .or_else(|| st.active_stage.map(usize::from))
         .unwrap_or(0);
     let before = config.pointer.clone();
     rows.with_id(stage, |rows| {
         rows.edit(
             edits,
-            Row::new("DPI"),
+            Row { setting: Some(rigsy_core::apps::Setting::Dpi), ..Row::new("DPI") },
             &mut config.pointer,
             |ui, pointer| {
                 if let Some(p) = pointer {
@@ -326,7 +330,7 @@ fn live_dpi(
     let mut prefs = config.live_pointer.unwrap_or_default();
     let old = prefs;
     let edit = |ui: &mut Ui, desired: &mut Option<u16>| {
-        let mut dpi = current;
+        let mut dpi = desired.unwrap_or(current);
         if drop_down(ui, "DPI", &mut dpi, &options).changed() {
             if *desired == Some(dpi) {
                 d.retry_live_pointer(rigsy_core::profile::LivePointer {

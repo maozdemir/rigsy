@@ -31,6 +31,7 @@ impl eframe::App for App {
         let shown = !background && (self.view == View::Profiles || logitech());
         self.running.watch(self.settings.follow_apps || shown);
         self.follow();
+        self.scope_logic(background, ctx);
         if self
             .changed_at
             .is_some_and(|t| t.elapsed() > Duration::from_millis(600))
@@ -107,7 +108,11 @@ impl App {
         let Some(asked) = self.open_page.take() else {
             return;
         };
-        let (page, section) = asked.split_once('/').unwrap_or((&asked, ""));
+        let (asked_page, app) = asked.split_once('@').unwrap_or((&asked, ""));
+        if self.list[self.current].app_settings.iter().any(|entry| entry.name == app) {
+            self.select_scope(rigsy_core::apps::Scope::App(app.into()));
+        }
+        let (page, section) = asked_page.split_once('/').unwrap_or((asked_page, ""));
         match page {
             "profiles" => self.view = View::Profiles,
             "settings" => self.view = View::Settings,
@@ -236,6 +241,9 @@ impl App {
             page_header(page, title, HEADER_ACTIONS_WIDTH, |ui| {
                 self.header_actions(ui)
             });
+            if matches!(self.view, View::Home | View::Device) {
+                self.scope_slot(page);
+            }
             if let Some(d) = shown {
                 self.device_status_line(page, d);
             }
@@ -302,6 +310,9 @@ impl App {
     }
 
     fn banners(&mut self, ui: &mut Ui) {
+        if !self.app_scope.warnings.is_empty() {
+            info_note(ui, Severity::Warning, &self.app_scope.warnings.join("\n"));
+        }
         if self.save_error().is_none() {
             if let Some((message, bad, _)) = &self.notice {
                 if *bad {

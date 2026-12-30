@@ -3,6 +3,7 @@ use super::*;
 impl App {
     pub(super) fn new(
         demo: bool,
+        app_scope: app_scope::AppScope,
         dir: PathBuf,
         install_on_exit: Arc<Mutex<Option<Verified>>>,
         ctx: &egui::Context,
@@ -16,11 +17,11 @@ impl App {
             startup.settings_problem.is_some(), &mut startup.problems,
         );
         startup.select();
-        Self::with_profiles(demo, store, startup, install_on_exit, ctx, #[cfg(windows)] desktop)
+        Self::with_profiles(demo, app_scope, store, startup, install_on_exit, ctx, #[cfg(windows)] desktop)
     }
 
     fn with_profiles(
-        demo: bool, store: Store, startup: LoadedProfiles,
+        demo: bool, app_scope: app_scope::AppScope, store: Store, startup: LoadedProfiles,
         install_on_exit: Arc<Mutex<Option<Verified>>>, ctx: &egui::Context,
         #[cfg(windows)] desktop: Option<windows::Desktop>,
     ) -> Self {
@@ -34,14 +35,13 @@ impl App {
             }
             manager
         };
-        manager.apply(&list[current]);
         let sound = rigsy_core::engine::Engine::start(demo);
-        sound.apply(&list[current]);
         let pictures = pictures::Pictures::new(demo);
         let updates = updates::Updates::new(demo, settings.check_updates, ctx);
         settings_page::apply_theme(ctx, settings.theme);
         App {
             manager,
+            app_scope,
             sound,
             pictures,
             store,
@@ -100,8 +100,8 @@ impl App {
         match self.list[self.current].validate() {
             Ok(()) => {
                 self.problem = None;
-                self.manager.apply(&self.list[self.current]);
-                self.sound.apply(&self.list[self.current]);
+                self.app_scope.profile_changed(&self.list[self.current]);
+                self.update_scope();
             }
             Err(e) => self.problem = Some(e),
         }
@@ -128,6 +128,7 @@ impl App {
 
     pub(super) fn step_history(&mut self, back: bool) {
         self.commit();
+        self.clear_scope_edit();
         self.home_edits = Default::default();
         let (from, to) = if back {
             (&mut self.undo, &mut self.redo)
@@ -151,6 +152,7 @@ impl App {
             self.list[self.current] = self.saved.clone();
         }
         self.current = to;
+        self.select_scope(rigsy_core::apps::Scope::Everywhere);
         self.saved = self.list[to].clone();
         self.undo.clear();
         self.redo.clear();
@@ -234,6 +236,8 @@ impl App {
                     self.saved = self.list[i].clone();
                     self.undo.clear();
                     self.redo.clear();
+                    self.select_scope(rigsy_core::apps::Scope::Everywhere);
+                    self.push();
                 }
                 if self.chosen == old {
                     self.chosen = new.clone();

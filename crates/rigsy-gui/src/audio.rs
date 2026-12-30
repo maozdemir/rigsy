@@ -6,7 +6,7 @@ use rigsy_core::{
     manager::{Device, Link, Status},
     profile::{DeviceConfig, HeadsetPrefs},
     protocol::{
-        headset::{abilities, Abilities, Setting},
+        headset::{abilities, Abilities},
         Protocol,
     },
 };
@@ -32,16 +32,16 @@ pub fn show(ui: &mut Ui, c: &mut DeviceConfig, d: &Device, st: &Status) {
     }
     let can = abilities(d.model.protocol);
     let reason = unavailable(st);
+    let prefs = c.headset.clone().unwrap_or_default();
+    let mut new = prefs.clone();
     mute(
         ui,
-        d,
+        &mut new,
         st,
         can.mute,
         "Use the button on the headset.",
         reason,
     );
-    let prefs = c.headset.clone().unwrap_or_default();
-    let mut new = prefs.clone();
     monitoring(ui, &mut new, st, can, reason);
     if can.auto_off {
         auto_off(
@@ -122,13 +122,13 @@ fn monitoring(
 
 fn mute(
     ui: &mut Ui,
-    d: &Device,
+    prefs: &mut HeadsetPrefs,
     st: &Status,
     writable: bool,
     read_only: &str,
     reason: Option<&str>,
 ) {
-    if let Some(mut muted) = st.mic_muted {
+    if let Some(mut muted) = prefs.mic_muted.or(st.mic_muted) {
         let state = if muted { "Muted" } else { "Live" };
         let disabled = reason.or((!writable).then_some(read_only));
         setting_row(ui, audio_row("Microphone", "", disabled), |ui| {
@@ -141,7 +141,7 @@ fn mute(
                 )
                 .changed()
                 {
-                    d.set_headset(Setting::MicMuted(muted));
+                    prefs.mic_muted = Some(muted);
                 }
             } else {
                 ui.label(state);

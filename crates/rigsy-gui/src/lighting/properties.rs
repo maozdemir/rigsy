@@ -127,12 +127,18 @@ fn movement(ui: &mut Ui, effect: &mut Effect) {
         | Effect::Wave { speed, .. }
         | Effect::Ripple { speed, .. }
         | Effect::Twinkle { speed, .. } => {
-            slider(ui, "Speed", "", speed, 0.0..=2.0, 0.01, " per s");
+            slider(ui, "Speed", "", speed, 0.0..=2.0, 0.01, " /s");
         }
         _ => {}
     }
     match effect {
         Effect::Wave { angle, .. } | Effect::Gradient { angle, .. } => {
+            let font = eframe::egui::TextStyle::Button.resolve(ui.style());
+            let degrees = if ui.fonts_mut(|fonts| fonts.has_glyph(&font, '°')) {
+                "°"
+            } else {
+                " deg"
+            };
             slider(
                 ui,
                 "Direction",
@@ -140,7 +146,7 @@ fn movement(ui: &mut Ui, effect: &mut Effect) {
                 angle,
                 0.0..=360.0,
                 1.0,
-                " deg",
+                degrees,
             );
         }
         _ => {}

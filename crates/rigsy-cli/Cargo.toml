@@ -3,7 +3,7 @@ name = "rigsy-cli"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Command-line control for HyperX peripherals (unofficial)"
+description = "Command-line control for HyperX and Logitech peripherals (unofficial)"
 
 [[bin]]
 name = "rigsy"

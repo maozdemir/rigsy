@@ -4,13 +4,14 @@ use crate::sim::G502;
 mod safety;
 
 #[derive(Default)]
-struct Mouse {
-    sim: G502,
+pub(super) struct Mouse {
+    pub(super) sim: G502,
     requests: Vec<Vec<u8>>,
     override_dpi: Option<u16>,
     reply: Option<Vec<u8>>,
     other_type: Option<u8>,
-    drop_mode_lookup: bool,
+    pub(super) drop_mode_lookup: bool,
+    pub(super) drop_dpi_list: bool,
     late: Option<Vec<u8>>,
     release_late: bool,
 }
@@ -21,6 +22,10 @@ impl Transport for Mouse {
         self.requests.push(b.clone());
         self.sim.send(report)?;
         self.reply = self.sim.poll()?;
+        if self.drop_dpi_list && b[2] == 7 && b[3] >> 4 == 1 {
+            self.drop_dpi_list = false;
+            self.reply = None;
+        }
         if self.drop_mode_lookup && b[2] == 0 && b[3] >> 4 == 0 && b[4..6] == [0x81, 0] {
             self.drop_mode_lookup = false;
             self.late = self.reply.take();
@@ -48,7 +53,7 @@ impl Transport for Mouse {
     }
 }
 
-fn start(slot: &mut Slot, shared: &Shared, io: &mut Mouse) -> Arc<Device> {
+pub(super) fn start(slot: &mut Slot, shared: &Shared, io: &mut Mouse) -> Arc<Device> {
     slot.discover(shared, "sim:test", io);
     slot.client.as_ref().unwrap().0.clone()
 }
@@ -65,7 +70,7 @@ fn messages(io: &Mouse) -> Vec<Vec<u8>> {
         .collect()
 }
 
-fn profile(dpi: Option<u16>, interval_ms: Option<u8>) -> DeviceConfig {
+pub(super) fn profile(dpi: Option<u16>, interval_ms: Option<u8>) -> DeviceConfig {
     DeviceConfig {
         live_pointer: Some(LivePointer { dpi, interval_ms }),
         ..Default::default()

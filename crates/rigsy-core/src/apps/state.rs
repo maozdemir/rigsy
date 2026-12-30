@@ -154,6 +154,23 @@ impl Controller {
             .map_or(Scope::Everywhere, |exe| matching(profile, exe))
     }
 
+    /// Next dwell or grace deadline after the caller has advanced the controller.
+    pub fn next_check(&self, profile: &Profile, now: Duration) -> Option<Duration> {
+        if self.foreground.holds_settings() {
+            return None;
+        }
+        let dwell = match &self.foreground {
+            Foreground::App(app) if self.active.as_ref() != Some(&app.exe)
+                && matching(profile, &app.exe) != Scope::Everywhere =>
+            {
+                Some(self.foreground_since + DWELL)
+            }
+            _ => None,
+        };
+        [dwell, self.lost_since.map(|lost| lost + GRACE)]
+            .into_iter().flatten().filter(|&deadline| deadline > now).min()
+    }
+
     /// Resolve what should be applied through the existing device and sound diffing.
     pub fn effective_profile(
         &mut self,

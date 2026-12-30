@@ -98,7 +98,11 @@ pub fn number(
     suffix: &str,
 ) -> Option<f32> {
     edit_on_release(ui, name, value, |ui, candidate| {
-        let field_width = if suffix.is_empty() { 60.0 } else { 76.0 };
+        let field_width = match suffix {
+            "" => 60.0,
+            " /s" => 90.0,
+            _ => 76.0,
+        };
         let gap = ui.spacing().item_spacing.x;
         let rail_width = slider_width(ui, field_width);
         ui.allocate_ui_with_layout(

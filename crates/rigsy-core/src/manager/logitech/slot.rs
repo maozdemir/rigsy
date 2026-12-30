@@ -1,5 +1,8 @@
 use super::*;
 
+#[cfg(test)]
+mod tests;
+
 const RETRY: Duration = Duration::from_millis(1500);
 const MISSES_BEFORE_SLEEP: u8 = 3;
 
@@ -197,12 +200,16 @@ impl Slot {
             });
             let mut changed = false;
             if let Some(dpi) = self.pending.dpi.take() {
-                let _ = self.run(io, |s| change_dpi(s, dpi, &mut status));
+                if self.run(io, |s| change_dpi(s, dpi, &mut status)).is_err_and(|error| reading::link_fault(&error)) {
+                    self.pending.dpi = Some(dpi);
+                }
                 changed = true;
             }
             if status.link == Link::Ready {
                 if let Some(ms) = self.pending.interval_ms.take() {
-                    let _ = self.run(io, |s| change_rate(s, ms, &mut status));
+                    if self.run(io, |s| change_rate(s, ms, &mut status)).is_err_and(|error| reading::link_fault(&error)) {
+                        self.pending.interval_ms = Some(ms);
+                    }
                     changed = true;
                 }
             }

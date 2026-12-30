@@ -63,6 +63,7 @@ pub struct Row<'a> {
     pub icon: Option<Icon>,
     pub description: Option<&'a str>,
     pub disabled_reason: Option<&'a str>,
+    pub setting: Option<rigsy_core::apps::Setting>,
 }
 
 impl<'a> Row<'a> {
@@ -72,6 +73,7 @@ impl<'a> Row<'a> {
             icon: None,
             description: None,
             disabled_reason: None,
+            setting: super::setting_for_row(title),
         }
     }
 }
@@ -116,7 +118,8 @@ pub(super) fn setting_content<R>(
     contents: impl FnOnce(&mut Ui, &Row<'_>) -> R,
 ) -> R {
     let p = Palette::of(ui);
-    let fill = p.row;
+    let scoped = super::row_scope(ui, row.setting);
+    let fill = scoped.as_ref().map_or(p.row, |row| row.fill(p));
     let mut frame = row_frame(p)
         .fill(fill)
         .inner_margin(egui::Margin::symmetric(13, 7))
@@ -125,6 +128,9 @@ pub(super) fn setting_content<R>(
     let group = body.unique_id();
     body.visuals_mut().text_edit_bg_color = Some(fill);
     let contents = contents(body, &row);
+    if let Some(row) = scoped {
+        row.show(body);
+    }
     frame.end(ui);
     ui.ctx().accesskit_node_builder(group, |node| {
         node.set_role(egui::Role::Group);

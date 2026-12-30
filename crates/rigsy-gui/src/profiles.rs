@@ -103,8 +103,8 @@ pub fn show(
         let result = ui
             .push_id(egui::IdSalt::new(&profile.name), |ui| {
                 let name = profile.name.clone();
-                full_row(ui, &name, |ui| {
-                    let action = profile_row(
+                let action = full_row(ui, &name, |ui| {
+                    profile_row(
                         ui,
                         state,
                         profile,
@@ -112,12 +112,10 @@ pub fn show(
                         index == current,
                         count,
                         &copies[index],
-                    );
-                    ui.indent("profile apps", |ui| {
-                        profile_apps(ui, state, profile, running)
-                    });
-                    action
-                })
+                    )
+                });
+                ui.indent("profile apps", |ui| profile_apps(ui, state, profile, running));
+                action
             })
             .inner;
         action = result.or(action);

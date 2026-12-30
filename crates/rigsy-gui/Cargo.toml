@@ -3,7 +3,7 @@ name = "rigsy-gui"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Desktop app for HyperX peripherals (unofficial)"
+description = "Desktop app for HyperX and Logitech peripherals (unofficial)"
 
 [[bin]]
 name = "rigsy-gui"

@@ -63,6 +63,8 @@ impl Default for Pointer {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct HeadsetPrefs {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mic_muted: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sidetone: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -86,6 +88,9 @@ pub struct HeadsetPrefs {
 impl HeadsetPrefs {
     pub(crate) fn changes_from(&self, old: &Self) -> Vec<Setting> {
         let mut out = Vec::new();
+        if self.mic_muted != old.mic_muted {
+            out.extend(self.mic_muted.map(Setting::MicMuted));
+        }
         if self.sidetone != old.sidetone {
             out.extend(self.sidetone.map(Setting::Sidetone));
         }

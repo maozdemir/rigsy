@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use toml::{Table, Value};
 
-use crate::profile::{DeviceConfig, Pointer, PointerFields};
+use crate::profile::{DeviceConfig, Pointer, PointerFields, Profile};
 
 macro_rules! settings {
     ($($name:ident => $key:literal, $label:literal;)*) => {
@@ -40,6 +40,7 @@ settings! {
     Lighting => "lighting.layers", "Lighting";
     Brightness => "lighting.brightness", "Brightness";
     Buttons => "buttons", "Button bindings";
+    MicMute => "headset.mic_muted", "Microphone";
     Sidetone => "headset.sidetone", "Sidetone";
     SidetoneVolume => "headset.sidetone_volume", "Sidetone volume";
     AutoOff => "headset.auto_off", "Auto-off";
@@ -48,6 +49,7 @@ settings! {
     Filters => "headset.filters", "Filters";
     PolarPattern => "headset.polar_pattern", "Polar pattern";
     MonitorBalance => "headset.monitor_balance", "Monitor balance";
+    SoundEngine => "sound.paused", "Sound engine";
     Surround => "sound.surround", "Surround";
     Room => "sound.room", "Room";
     Distance => "sound.distance", "Distance";
@@ -56,6 +58,30 @@ settings! {
     SoundEqualiser => "sound.eq", "Sound equaliser";
     Bass => "sound.bass", "Bass";
     MicCleanup => "sound.mic_cleanup", "Mic clean-up";
+}
+
+pub(super) fn changed(before: &Profile, after: &Profile) -> Vec<(String, Setting)> {
+    let ids: std::collections::BTreeSet<_> = before.devices.keys().chain(after.devices.keys()).collect();
+    let mut changes = Vec::new();
+    for id in ids {
+        let old = snapshot(before.devices.get(id));
+        let new = snapshot(after.devices.get(id));
+        for &setting in Setting::DEVICE_SETTINGS {
+            let key = setting.key();
+            let default = match setting {
+                Setting::FrontWidth | Setting::RearWidth => Some(Value::Float(1.0)),
+                Setting::SoundEngine => Some(Value::Boolean(false)),
+                _ => None,
+            };
+            if old.get(key).or(default.as_ref()) != new.get(key).or(default.as_ref()) {
+                changes.push((id.clone(), setting));
+            }
+        }
+    }
+    if before.macros != after.macros {
+        changes.push((String::new(), Setting::Macros));
+    }
+    changes
 }
 
 const EMPTY_SECTIONS: &[&str] = &["@device", "@headset", "@sound", "@live_pointer"];

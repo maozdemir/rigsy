@@ -37,9 +37,11 @@ pub fn sensitivity(ui: &mut Ui, c: &mut DeviceConfig, st: &Status, wireless: boo
     };
     let before = pointer.clone();
     let on = pointer.stages.iter().filter(|stage| stage.enabled).count();
-    for index in 0..pointer.stages.len() {
-        ui.push_id(index, |ui| stage(ui, pointer, index, on));
-    }
+    crate::ui::parts::own_setting_row(ui, rigsy_core::apps::Setting::Dpi, |ui| {
+        for index in 0..pointer.stages.len() {
+            ui.push_id(index, |ui| stage(ui, pointer, index, on));
+        }
+    });
     polling(ui, pointer, wireless);
     if setting(
         ui,

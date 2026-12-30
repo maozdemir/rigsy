@@ -162,6 +162,34 @@ pub struct QuickControls<'a> {
 }
 
 impl QuickControls<'_> {
+    pub fn with_ui<R>(&mut self, body: impl FnOnce(&mut Ui) -> R) -> R {
+        body(self.ui)
+    }
+
+    pub fn show<R>(ui: &mut Ui, body: impl FnOnce(&mut QuickControls<'_>) -> R) -> R {
+        body(&mut QuickControls { ui })
+    }
+
+    pub fn own_value<R>(&mut self, row: &Row<'_>, body: impl FnOnce(&mut Ui) -> R) -> R {
+        let scoped = super::row_scope(self.ui, row.setting);
+        let palette = Palette::of(self.ui);
+        let fill = scoped
+            .as_ref()
+            .map_or(egui::Color32::TRANSPARENT, |row| row.fill(palette));
+        egui::Frame::new()
+            .fill(fill)
+            .corner_radius(4)
+            .inner_margin(egui::Margin::symmetric(7, 2))
+            .show(self.ui, |ui| {
+                let result = body(ui);
+                if let Some(row) = scoped {
+                    row.show(ui);
+                }
+                result
+            })
+            .inner
+    }
+
     pub fn with_id(&mut self, id: impl egui::AsIdSalt, body: impl FnOnce(&mut QuickControls<'_>)) {
         self.ui.push_id(id, |ui| body(&mut QuickControls { ui }));
     }
@@ -178,25 +206,23 @@ impl QuickControls<'_> {
     {
         let id = self.ui.make_persistent_id(row.title);
         let mut next = value.clone();
-        egui::Frame::new()
-            .inner_margin(egui::Margin::symmetric(7, 2))
-            .show(self.ui, |ui| {
-                labelled_control(ui, &row, |ui| control(ui, &mut next));
-                *value = edits.track(ui, id, value.clone(), next, label);
-            });
+        self.own_value(&row, |ui| {
+            labelled_control(ui, &row, |ui| control(ui, &mut next));
+            *value = if super::editing_app(ui) {
+                // Profile history restores both the value and its inheritance.
+                next
+            } else {
+                edits.track(ui, id, value.clone(), next, label)
+            };
+        });
     }
 
     pub fn add<R>(&mut self, row: Row<'_>, control: impl FnOnce(&mut Ui) -> R) -> R {
         let fill = Palette::of(self.ui).row;
-        egui::Frame::new()
-            .fill(fill)
-            .corner_radius(4)
-            .inner_margin(egui::Margin::symmetric(7, 2))
-            .show(self.ui, |ui| {
-                ui.visuals_mut().text_edit_bg_color = Some(fill);
-                labelled_control(ui, &row, control)
-            })
-            .inner
+        self.own_value(&row, |ui| {
+            ui.visuals_mut().text_edit_bg_color = Some(fill);
+            labelled_control(ui, &row, control)
+        })
     }
 }
 

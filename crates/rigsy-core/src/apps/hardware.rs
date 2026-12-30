@@ -11,12 +11,16 @@ use crate::{
 use super::{settings, Setting};
 
 const READABLE: &[Setting] = &[
+    Setting::MicMute,
     Setting::Sidetone, Setting::SidetoneVolume, Setting::AutoOff,
     Setting::VoicePrompts, Setting::Filters, Setting::PolarPattern,
     Setting::MonitorBalance, Setting::LiveDpi, Setting::LivePollRate,
 ];
 
 pub(super) fn can_restore(setting: Setting, id: &str, status: Option<&Status>) -> bool {
+    if setting == Setting::Sidetone && id.split('#').next() == Some("cloud-ii-wireless") {
+        return false;
+    }
     if status.is_some_and(|s| observed_values(s).contains_key(setting.key())) {
         return true;
     }
@@ -31,6 +35,7 @@ pub(super) fn suggestion(
     setting: Setting, status: Option<&Status>,
 ) -> Option<Value> {
     match setting {
+        Setting::Sidetone => Some(Value::Boolean(status.and_then(|s| s.sidetone).unwrap_or(false))),
         Setting::Equaliser => Value::try_from([0.0; 10]).ok(),
         Setting::Dpi => {
             // The stored report exposes DPI and colours, but not the enabled
@@ -133,6 +138,7 @@ impl Baseline {
 fn observed_values(status: &Status) -> Table {
     settings::snapshot(Some(&DeviceConfig {
         headset: Some(HeadsetPrefs {
+            mic_muted: status.mic_muted,
             sidetone: status.sidetone,
             sidetone_volume: status.sidetone_volume,
             auto_off: status.auto_off.or_else(|| {

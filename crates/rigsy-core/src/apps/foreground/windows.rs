@@ -56,6 +56,7 @@ struct Listener {
     recent: Arc<Mutex<Vec<AppInfo>>>,
     system: Arc<PathBuf>,
     last: Option<Foreground>,
+    last_window: Option<(usize, u32)>,
 }
 
 thread_local! {
@@ -81,6 +82,7 @@ impl Watch {
             recent: recent.clone(),
             system: system.clone(),
             last: None,
+            last_window: None,
         };
         let quit = stop.clone();
         let thread = thread::Builder::new()
@@ -104,7 +106,7 @@ impl Watch {
                         WINEVENT_OUTOFCONTEXT,
                     )
                 };
-                record(unsafe { GetForegroundWindow() });
+                record(unsafe { GetForegroundWindow() }, false);
                 let timer = unsafe { SetTimer(None, 0, 1000, None) };
                 if timer != 0 {
                     loop {
@@ -114,7 +116,7 @@ impl Watch {
                             break;
                         }
                         if message.message == WM_TIMER && message.wParam.0 == timer {
-                            record(unsafe { GetForegroundWindow() });
+                            record(unsafe { GetForegroundWindow() }, true);
                         }
                         unsafe { DispatchMessageW(&message) };
                     }
@@ -128,7 +130,7 @@ impl Watch {
                 while !quit.load(Ordering::Acquire) {
                     thread::park_timeout(Duration::from_secs(1));
                     if !quit.load(Ordering::Acquire) {
-                        record(unsafe { GetForegroundWindow() });
+                        record(unsafe { GetForegroundWindow() }, true);
                     }
                 }
             })?;
@@ -165,20 +167,32 @@ impl ForegroundSource for Watch {
     }
 
     fn suggestions(&self) -> Vec<AppInfo> {
-        let mut apps = self.recent.lock().unwrap().clone();
-        let seen = apps.iter().map(|app| app.exe.clone()).collect();
+        let mut apps = self.recent();
+        for app in self.running() {
+            if !apps.iter().any(|old| old.exe == app.exe) {
+                apps.push(app);
+            }
+        }
+        apps
+    }
+
+    fn recent(&self) -> Vec<AppInfo> {
+        self.recent.lock().unwrap().clone()
+    }
+
+    fn running(&self) -> Vec<AppInfo> {
         let mut windows = Visible {
             system: &self.system,
-            seen,
+            seen: BTreeSet::new(),
             apps: Vec::new(),
         };
         let arg = LPARAM((&mut windows as *mut Visible<'_>) as isize);
         let _ = unsafe { EnumWindows(Some(visible_window), arg) };
+        windows.include_background();
         windows
             .apps
             .sort_by_cached_key(|app| (app.name.to_lowercase(), app.exe.clone()));
-        apps.extend(windows.apps);
-        apps
+        windows.apps
     }
 }
 
@@ -191,15 +205,20 @@ unsafe extern "system" fn foreground_event(
     _: u32,
     _: u32,
 ) {
-    record(hwnd);
+    record(hwnd, false);
 }
 
-fn record(hwnd: HWND) {
+fn record(hwnd: HWND, periodic: bool) {
     LISTENER.with(|slot| {
         let mut slot = slot.borrow_mut();
         let Some(listener) = slot.as_mut() else {
             return;
         };
+        let window = (hwnd.0.addr(), pid(hwnd));
+        if periodic && listener.last_window == Some(window) {
+            return;
+        }
+        listener.last_window = Some(window);
         let at = listener.start.elapsed();
         let (foreground, suggest) = classify(hwnd, &listener.system);
         if listener.last.as_ref() == Some(&foreground) {
@@ -209,6 +228,7 @@ fn record(hwnd: HWND) {
             let mut recent = listener.recent.lock().unwrap();
             recent.retain(|old| old.exe != app.exe);
             recent.insert(0, app.clone());
+            recent.truncate(24);
         }
         listener.last = Some(foreground.clone());
         let _ = listener.sender.send(ForegroundEvent { at, foreground });
@@ -290,7 +310,8 @@ fn classify(hwnd: HWND, system: &Path) -> (Foreground, bool) {
             .to_string_lossy()
             .into_owned()
     });
-    (Foreground::App(AppInfo::new(name, display)), !system_app)
+    let suggest = !system_app && super::suggestible(&name);
+    (Foreground::App(AppInfo::new(name, display)), suggest)
 }
 
 fn shell_overlay(hwnd: HWND, exe: &str) -> bool {
@@ -349,6 +370,22 @@ struct Visible<'a> {
     system: &'a Path,
     seen: BTreeSet<String>,
     apps: Vec<AppInfo>,
+}
+
+impl Visible<'_> {
+    fn include_background(&mut self) {
+        let _ = crate::process_snapshot::visit(|id, exe| {
+            let name = exe.to_lowercase();
+            if super::suggestible(&name) && !self.seen.contains(&name) {
+                if let Some(path) = image(id).filter(|path| !in_windows(path, self.system)) {
+                    let display = version::description(&path).unwrap_or_else(|| exe.into());
+                    self.seen.insert(name.clone());
+                    self.apps.push(AppInfo::new(name, display));
+                }
+            }
+            false
+        });
+    }
 }
 
 unsafe extern "system" fn visible_window(hwnd: HWND, arg: LPARAM) -> BOOL {

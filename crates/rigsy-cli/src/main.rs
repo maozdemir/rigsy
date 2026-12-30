@@ -36,7 +36,7 @@ macro_rules! say {
     };
 }
 
-/// Control HyperX keyboards, mice, headsets and microphones.
+/// Control HyperX and Logitech keyboards, mice, headsets and microphones.
 ///
 /// Unofficial: not made, endorsed or supported by HyperX or HP.
 #[derive(Parser)]

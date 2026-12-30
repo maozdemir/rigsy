@@ -7,7 +7,12 @@ use rigsy_core::protocol::{
 pub(super) fn show(ui: &mut Ui, config: &mut DeviceConfig, d: &Device, st: &Status) -> bool {
     match d.model.protocol {
         Protocol::QuadCast2S => {
-            quadcast(ui, d, st, unavailable(st));
+            let mut prefs = config.headset.clone().unwrap_or_default();
+            let old = prefs.clone();
+            quadcast(ui, &mut prefs, st, unavailable(st));
+            if old != prefs {
+                config.headset = Some(prefs);
+            }
         }
         Protocol::Universal(model) => {
             if let Some(warning) = st.audio_warning {
@@ -19,16 +24,16 @@ pub(super) fn show(ui: &mut Ui, config: &mut DeviceConfig, d: &Device, st: &Stat
                         .unwrap_or("The current audio settings cannot be copied safely."),
                 )
             });
-            universal(ui, config, d, st, model, reason);
+            universal(ui, config, st, model, reason);
         }
         _ => return false,
     }
     true
 }
 
-fn quadcast(ui: &mut Ui, d: &Device, st: &Status, reason: Option<&str>) {
-    mute(ui, d, st, true, "", reason);
-    if let Some(mut polar) = st.polar_pattern {
+fn quadcast(ui: &mut Ui, prefs: &mut HeadsetPrefs, st: &Status, reason: Option<&str>) {
+    mute(ui, prefs, st, true, "", reason);
+    if let Some(mut polar) = prefs.polar_pattern.or(st.polar_pattern) {
         setting_row(
             ui,
             audio_row(
@@ -38,18 +43,18 @@ fn quadcast(ui: &mut Ui, d: &Device, st: &Status, reason: Option<&str>) {
             ),
             |ui| {
                 if drop_down(ui, "Polar pattern", &mut polar, &PolarPattern::OPTIONS).changed() {
-                    d.set_headset(Setting::Polar(polar));
+                    prefs.polar_pattern = Some(polar);
                 }
             },
         );
     }
-    if let Some(balance) = st.monitor_balance {
+    if let Some(balance) = prefs.monitor_balance.or(st.monitor_balance) {
         let relative = i16::from(balance) - i16::from(BALANCE_CENTRE);
         let detail = format!("Balance {relative:+}. Use the microphone dial for other positions.");
         let disabled = reason.or((relative == 0).then_some("Already centred."));
         setting_row(ui, audio_row("Monitor balance", &detail, disabled), |ui| {
             if crate::ui::parts::button(ui, "Centre").clicked() {
-                d.set_headset(Setting::MonitorBalance(BALANCE_CENTRE));
+                prefs.monitor_balance = Some(BALANCE_CENTRE);
             }
         });
     }
@@ -58,7 +63,6 @@ fn quadcast(ui: &mut Ui, d: &Device, st: &Status, reason: Option<&str>) {
 fn universal(
     ui: &mut Ui,
     config: &mut DeviceConfig,
-    d: &Device,
     st: &Status,
     model: DeviceKind,
     reason: Option<&str>,
@@ -72,7 +76,7 @@ fn universal(
     }
     mute(
         ui,
-        d,
+        &mut prefs,
         st,
         false,
         "Read-only. The device's level settings cannot be copied safely.",

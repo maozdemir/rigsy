@@ -116,6 +116,7 @@ impl Gallery {
         setting_row(
             ui,
             Row {
+                setting: None,
                 title: "Pointer speed",
                 icon: Some(Icon::Mouse),
                 description: Some("Set how far the pointer moves when you move the mouse."),

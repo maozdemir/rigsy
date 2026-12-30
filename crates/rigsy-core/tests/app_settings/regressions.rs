@@ -1,4 +1,23 @@
 use super::*;
+
+#[test]
+fn deleting_an_inherited_macro_only_hides_it_in_that_app() {
+    let (mut profile, scope) = profile_with_app();
+    let item = rigsy_core::protocol::dart::Macro {
+        name: "Everywhere macro".into(),
+        repeat: Default::default(),
+        steps: Vec::new(),
+    };
+    profile.macros.push(item.clone());
+    let mut edited = apps::effective(&profile, &scope).unwrap();
+    edited.macros.clear();
+    apps::set_for_settings(&mut profile, &scope, &edited, &[("", Setting::Macros)]).unwrap();
+    assert!(apps::effective(&profile, &scope).unwrap().macros.is_empty());
+    assert!(apps::is_own(&profile, &scope, "", Setting::Macros));
+    assert_eq!(profile.macros, [item]);
+    apps::reset(&mut profile, &scope, "", Setting::Macros).unwrap();
+    assert_eq!(apps::effective(&profile, &scope).unwrap().macros, profile.macros);
+}
 use rigsy_core::protocol::dart::{Binding, Buttons, Macro};
 
 #[test]

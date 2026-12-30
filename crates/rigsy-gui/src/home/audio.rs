@@ -27,8 +27,10 @@ pub(super) fn quick_audio(
         quick_monitor(rows, edits, config, st);
         count += 1;
     }
-    if let Some(muted) = st.mic_muted {
-        quick_mute(rows, edits, d, st, muted);
+    if let Some(muted) = config.headset.as_ref().and_then(|prefs| prefs.mic_muted).or(st.mic_muted) {
+        if let Some(next) = quick_mute(rows, edits, d, st, muted) {
+            config.headset.get_or_insert_with(Default::default).mic_muted = Some(next);
+        }
         count += 1;
     }
     if count == limit {
@@ -76,7 +78,7 @@ fn quick_mute(
     d: &Device,
     st: &Status,
     muted: bool,
-) {
+) -> Option<bool> {
     let writable = !st.audio_write_locked
         && !matches!(d.model.protocol, Protocol::Universal(_))
         && (abilities(d.model.protocol).mute || d.model.protocol == Protocol::QuadCast2S);
@@ -102,11 +104,10 @@ fn quick_mute(
             },
             label,
         );
-        if next != muted {
-            d.set_headset(Setting::MicMuted(next));
-        }
+        (next != muted).then_some(next)
     } else {
         rows.add(row, |ui| ui.label(label(&muted)));
+        None
     }
 }
 

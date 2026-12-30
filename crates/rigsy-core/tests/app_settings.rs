@@ -15,6 +15,49 @@ fn profile_with_app() -> (Profile, Scope) {
 mod regressions;
 
 #[test]
+fn cloud_ii_sidetone_requires_an_everywhere_value() {
+    let (mut profile, scope) = profile_with_app();
+    let id = "cloud-ii-wireless";
+    let mut edit = apps::effective(&profile, &scope).unwrap();
+    edit.devices.entry(id.into()).or_default().headset = Some(profile::HeadsetPrefs {
+        sidetone: Some(true),
+        ..Default::default()
+    });
+    assert!(matches!(
+        apps::set_for_settings(&mut profile, &scope, &edit, &[(id, Setting::Sidetone)]),
+        Err(apps::EditError::NeedsEverywhere(Setting::Sidetone, _, _))
+    ));
+}
+
+#[test]
+fn sound_engine_pause_applies_leaves_and_resets() {
+    for paused in [false, true] {
+        let (mut profile, scope) = profile_with_app();
+        let id = rigsy_core::engine::DEVICE;
+        profile.devices.entry(id.into()).or_default().sound = Some(profile::SoundPrefs {
+            paused,
+            surround: Some(true),
+            ..Default::default()
+        });
+        let active = |profile: &Profile| profile.devices[id].sound.as_ref().unwrap().active();
+        let mut edit = apps::effective(&profile, &scope).unwrap();
+        edit.devices.get_mut(id).unwrap().sound.as_mut().unwrap().paused = !paused;
+        apps::set_for_settings(&mut profile, &scope, &edit, &[(id, Setting::SoundEngine)]).unwrap();
+
+        let mut controller = Controller::default();
+        controller.observe(&profile, Foreground::App(apps::AppInfo::new("game.exe", "Game")), Duration::ZERO);
+        assert_eq!(controller.next_check(&profile, Duration::ZERO), Some(Duration::from_millis(400)));
+        assert_eq!(active(&controller.effective_profile(&profile, Duration::from_secs(1)).unwrap()), paused);
+        assert_eq!(controller.next_check(&profile, Duration::from_secs(1)), None);
+        controller.observe(&profile, Foreground::Unknown, Duration::from_secs(2));
+        assert_eq!(active(&controller.effective_profile(&profile, Duration::from_secs(4)).unwrap()), !paused);
+        apps::reset(&mut profile, &scope, id, Setting::SoundEngine).unwrap();
+        assert_eq!(active(&apps::effective(&profile, &scope).unwrap()), !paused);
+        assert_eq!(profile.devices[id].sound.as_ref().unwrap().surround, Some(true));
+    }
+}
+
+#[test]
 fn edits_round_trip_without_changing_everywhere() {
     for base in [None, Some(false), Some(true)] {
         for chosen in [None, Some(false), Some(true)] {

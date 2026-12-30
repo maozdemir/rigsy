@@ -77,6 +77,9 @@ pub(super) fn change_dpi(s: &mut Session<'_>, dpi: u16, status: &mut Status) -> 
     status.live_pointer.dpi_notice = Some("The mouse did not confirm the change");
     let actual = read(s.dpi(0), status)?.map(|d| d.current);
     status.live_pointer.dpi = actual;
+    if actual != Some(dpi) && set.as_ref().is_err_and(link_fault) {
+        return read(set, status).map(|_| ());
+    }
     if actual.is_some_and(|value| value != dpi) {
         status.live_pointer.onboard = read(s.onboard_mode(), status)?;
     }
@@ -95,6 +98,9 @@ pub(super) fn change_rate(s: &mut Session<'_>, ms: u8, status: &mut Status) -> R
     status.live_pointer.rate_notice = Some("The mouse did not confirm the change");
     let actual = read(s.report_rate(), status)?;
     status.live_pointer.interval_ms = actual;
+    if actual != Some(ms) && set.as_ref().is_err_and(link_fault) {
+        return read(set, status).map(|_| ());
+    }
     if actual.is_some_and(|value| value != ms) {
         status.live_pointer.onboard = read(s.onboard_mode(), status)?;
     }
