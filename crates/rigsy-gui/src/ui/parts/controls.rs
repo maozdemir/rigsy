@@ -1,7 +1,9 @@
 use eframe::egui;
 use std::ops::RangeInclusive;
 
-use egui::{vec2, Align2, Color32, Response, Sense, Stroke, StrokeKind, Ui};
+use egui::{
+    pos2, vec2, Align, Align2, Color32, Layout, Rect, Response, Sense, Stroke, StrokeKind, Ui,
+};
 
 use super::{describe, focus, state, surface, State};
 use crate::ui::{icons::Icon, palette::Palette, typography as ty};
@@ -12,6 +14,7 @@ enum ButtonKind {
     Main,
     Danger,
     Choice(bool),
+    Chip(bool),
 }
 
 pub fn button(ui: &mut Ui, label: &str) -> Response {
@@ -28,18 +31,14 @@ pub fn dangerous_button(ui: &mut Ui, label: &str) -> Response {
 
 fn text_button(ui: &mut Ui, label: &str, kind: ButtonKind) -> Response {
     let font = egui::FontId::proportional(ty::BODY);
-    let width = ui
-        .painter()
-        .layout_no_wrap(label.into(), font.clone(), Color32::WHITE)
-        .size()
-        .x;
-    let (_, rect) = ui.allocate_space(vec2((width + 24.0).max(44.0), 32.0));
+    let chip = matches!(kind, ButtonKind::Chip(_));
+    let (_, rect) = ui.allocate_space(vec2(button_width(ui, label, chip), 32.0));
     let response = ui.interact(rect, ui.auto_id_with(label), Sense::click());
     let p = Palette::of(ui);
     let current = state(&response);
     let (fill, ink, edge) = match (kind, current) {
-        (_, State::Disabled) => (p.row, p.ink_soft, p.control_line),
-        (ButtonKind::Main | ButtonKind::Choice(true), _) => {
+        (_, State::Disabled) => (p.row, p.disabled_ink, p.disabled_line),
+        (ButtonKind::Main | ButtonKind::Choice(true) | ButtonKind::Chip(true), _) => {
             (accent(p, current), p.on_accent, Color32::TRANSPARENT)
         }
         (ButtonKind::Danger, _) => {
@@ -52,10 +51,10 @@ fn text_button(ui: &mut Ui, label: &str, kind: ButtonKind) -> Response {
         }
         _ => (surface(p, current), p.ink, outline(p, current)),
     };
-    paint_button(ui, &response, fill, edge);
+    paint_button(ui, &response, fill, edge, if chip { 16 } else { 5 });
     ui.painter()
         .text(rect.center(), Align2::CENTER_CENTER, label, font, ink);
-    if let ButtonKind::Choice(selected) = kind {
+    if let ButtonKind::Choice(selected) | ButtonKind::Chip(selected) = kind {
         response.widget_info(|| {
             egui::WidgetInfo::selected(egui::Role::RadioButton, response.enabled(), selected, label)
         });
@@ -63,6 +62,23 @@ fn text_button(ui: &mut Ui, label: &str, kind: ButtonKind) -> Response {
         describe(&response, egui::Role::Button, label);
     }
     response
+}
+
+pub(super) fn chip(ui: &mut Ui, label: &str, selected: bool) -> Response {
+    text_button(ui, label, ButtonKind::Chip(selected))
+}
+
+pub(super) fn button_width(ui: &Ui, label: &str, chip: bool) -> f32 {
+    let width = ui
+        .painter()
+        .layout_no_wrap(
+            label.into(),
+            egui::FontId::proportional(ty::BODY),
+            Color32::WHITE,
+        )
+        .size()
+        .x;
+    (width + if chip { 20.0 } else { 24.0 }).max(44.0)
 }
 
 fn accent(p: Palette, state: State) -> Color32 {
@@ -74,17 +90,17 @@ fn accent(p: Palette, state: State) -> Color32 {
 }
 
 fn outline(p: Palette, state: State) -> Color32 {
-    if state == State::Pressed {
-        p.focus
-    } else {
-        p.control_line
+    match state {
+        State::Pressed => p.focus,
+        State::Disabled => p.disabled_line,
+        _ => p.control_line,
     }
 }
 
-fn paint_button(ui: &Ui, response: &Response, fill: Color32, edge: Color32) {
+fn paint_button(ui: &Ui, response: &Response, fill: Color32, edge: Color32, radius: u8) {
     ui.painter().rect(
         response.rect,
-        5,
+        radius,
         fill,
         Stroke::new(1.0, edge),
         StrokeKind::Inside,
@@ -97,11 +113,11 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, label: &str) -> Response {
     let response = ui.interact(rect, ui.auto_id_with(label), Sense::click());
     let p = Palette::of(ui);
     let current = state(&response);
-    paint_button(ui, &response, surface(p, current), outline(p, current));
+    paint_button(ui, &response, surface(p, current), outline(p, current), 5);
     let ink = if response.enabled() {
         p.ink
     } else {
-        p.ink_soft
+        p.disabled_ink
     };
     icon.paint(ui.painter(), rect.center(), ink);
     describe(&response, egui::Role::Button, label);
@@ -117,9 +133,10 @@ pub fn switch(ui: &mut Ui, name: &str, on: &mut bool) -> Response {
     }
     let p = Palette::of(ui);
     let current = state(&response);
-    let track = egui::Rect::from_center_size(rect.center() + vec2(19.0, 0.0), vec2(42.0, 20.0));
+    let track =
+        egui::Rect::from_center_size(rect.right_center() - vec2(21.0, 0.0), vec2(42.0, 20.0));
     let (fill, knob) = match (*on, current) {
-        (_, State::Disabled) => (p.row, p.ink_soft),
+        (_, State::Disabled) => (p.row, p.disabled_ink),
         (true, _) => (accent(p, current), p.on_accent),
         _ => (surface(p, current), p.ink),
     };
@@ -138,7 +155,11 @@ pub fn switch(ui: &mut Ui, name: &str, on: &mut bool) -> Response {
         Align2::RIGHT_CENTER,
         if *on { "On" } else { "Off" },
         egui::FontId::proportional(ty::BODY),
-        p.ink,
+        if current == State::Disabled {
+            p.disabled_ink
+        } else {
+            p.ink
+        },
     );
     describe(&response, egui::Role::Switch, name);
     ui.ctx().accesskit_node_builder(response.id, |node| {
@@ -245,25 +266,93 @@ pub fn slider(
     bounds: RangeInclusive<i32>,
     edit: &mut SliderValue,
 ) -> Option<i32> {
+    const FIELD: f32 = 68.0;
+    const HANDLE: f32 = 9.0;
+    const HEIGHT: f32 = 32.0;
     let mut candidate = edit.draft.unwrap_or(saved);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().slider_width = (ui.available_width() - 78.0).clamp(48.0, 110.0);
-        let rail = ui.add(egui::Slider::new(&mut candidate, bounds.clone()).show_value(false));
-        ui.ctx()
-            .accesskit_node_builder(rail.id, |node| node.set_label(name));
-        focus(ui, &rail);
-        // The visible field uses a fixed slot, including while the number is being edited.
-        let field = ui.add_sized(
-            [68.0, 32.0],
-            egui::DragValue::new(&mut candidate)
-                .range(bounds.clone())
-                .update_while_editing(false),
-        );
-        ui.ctx()
-            .accesskit_node_builder(field.id, |node| node.set_label(format!("{name} value")));
-        focus(ui, &field);
-        let held = rail.is_pointer_button_down_on() || field.dragged();
-        edit.update(saved, candidate, held, &bounds)
-    })
+    let gap = ui.spacing().item_spacing.x;
+    let width = (ui.available_width() - FIELD - gap - HANDLE).clamp(24.0, 180.0);
+    ui.allocate_ui_with_layout(
+        vec2(width + HANDLE + gap + FIELD, HEIGHT),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            // Keep egui's pointer, keyboard and accessibility handling and paint the
+            // rail and marker here. The native rectangle sets the marker's travel.
+            let rail = ui
+                .scope(|ui| {
+                    ui.spacing_mut().slider_width = width;
+                    ui.spacing_mut().interact_size.y = HEIGHT;
+                    let visuals = ui.visuals_mut();
+                    for widget in [
+                        &mut visuals.widgets.inactive,
+                        &mut visuals.widgets.hovered,
+                        &mut visuals.widgets.active,
+                        &mut visuals.widgets.noninteractive,
+                    ] {
+                        widget.bg_fill = Color32::TRANSPARENT;
+                        widget.bg_stroke = Stroke::NONE;
+                        widget.fg_stroke = Stroke::NONE;
+                    }
+                    ui.add(
+                        egui::Slider::new(&mut candidate, bounds.clone())
+                            .trailing_fill(false)
+                            .show_value(false)
+                            .handle_shape(egui::style::HandleShape::Rect {
+                                aspect_ratio: HANDLE / (HEIGHT / 2.5),
+                            }),
+                    )
+                })
+                .inner;
+            ui.ctx()
+                .accesskit_node_builder(rail.id, |node| node.set_label(name));
+            ui.add_space(HANDLE);
+            // The visible field uses a fixed slot, including while the number is being edited.
+            let field = ui.add_sized(
+                [FIELD, HEIGHT],
+                egui::DragValue::new(&mut candidate)
+                    .range(bounds.clone())
+                    .update_while_editing(false),
+            );
+            ui.ctx()
+                .accesskit_node_builder(field.id, |node| node.set_label(format!("{name} value")));
+            let p = Palette::of(ui);
+            let current = state(&rail);
+            let (neutral, accent) = if current == State::Disabled {
+                (p.disabled_line, p.disabled_ink)
+            } else {
+                (p.control_line, p.accent)
+            };
+            let fraction = egui::remap_clamp(
+                candidate as f64,
+                f64::from(*bounds.start())..=f64::from(*bounds.end()),
+                0.0..=1.0,
+            ) as f32;
+            let y = rail.rect.center().y;
+            let track = Rect::from_center_size(rail.rect.center(), vec2(width, 4.0));
+            let center = pos2(
+                egui::lerp((track.left() + HANDLE)..=(track.right() - HANDLE), fraction),
+                y,
+            );
+            ui.painter().rect_filled(track, 2, neutral);
+            ui.painter().rect_filled(
+                Rect::from_min_max(track.min, pos2(center.x, track.bottom())),
+                2,
+                accent,
+            );
+            let fill = ui.visuals().text_edit_bg_color.unwrap_or(p.row);
+            ui.painter()
+                .circle(center, HANDLE - 0.5, fill, Stroke::new(1.0, neutral));
+            let dot = match current {
+                State::Hover => 5.0,
+                State::Pressed => 3.0,
+                _ => 4.0,
+            };
+            ui.painter().circle_filled(center, dot, accent);
+            focus(ui, &rail);
+            focus(ui, &field);
+            let held = rail.is_pointer_button_down_on() || field.dragged();
+            edit.update(saved, candidate, held, &bounds)
+        },
+    )
     .inner
 }

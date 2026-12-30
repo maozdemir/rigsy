@@ -1,7 +1,10 @@
 use eframe::egui;
-use egui::{vec2, Align, Frame, Id, Label, Layout, Response, RichText, Sense, Stroke, Ui};
+use egui::{
+    vec2, Align, FontId, Frame, Id, Label, Layout, Rect, Response, RichText, Sense, Stroke, Ui,
+    UiBuilder,
+};
 
-use super::{button, describe, focus, state, surface};
+use super::{button, control_enabled, describe, focus, state, surface};
 use crate::ui::{icons::Icon, palette::Palette, typography as ty};
 
 pub fn page_header<R>(ui: &mut Ui, title: &str, actions: impl FnOnce(&mut Ui) -> R) -> R {
@@ -36,9 +39,9 @@ fn heading(ui: &mut Ui, text: &str, size: f32, level: usize) {
 }
 
 pub fn section_heading(ui: &mut Ui, text: &str) {
-    ui.add_space(14.0);
+    ui.add_space(28.0 - (ui.next_widget_position().y - ui.min_rect().bottom()));
     heading(ui, text, ty::SECTION, 2);
-    ui.add_space(3.0);
+    ui.add_space(8.0 - ui.spacing().item_spacing.y);
 }
 
 pub struct Row<'a> {
@@ -60,63 +63,41 @@ impl<'a> Row<'a> {
 }
 
 pub fn setting_row<R>(ui: &mut Ui, row: Row<'_>, control: impl FnOnce(&mut Ui) -> R) -> R {
-    let width = ui.available_width();
+    render_setting(ui, row, None, control).0
+}
+
+pub fn own_setting_row<R>(
+    ui: &mut Ui,
+    row: Row<'_>,
+    everywhere: &str,
+    control: impl FnOnce(&mut Ui) -> R,
+) -> (R, bool) {
+    render_setting(ui, row, Some(everywhere), control)
+}
+
+fn render_setting<R>(
+    ui: &mut Ui,
+    row: Row<'_>,
+    everywhere: Option<&str>,
+    control: impl FnOnce(&mut Ui) -> R,
+) -> (R, bool) {
     let p = Palette::of(ui);
-    let mut frame = row_frame(p).begin(ui);
+    let fill = if everywhere.is_some() {
+        p.own_fill
+    } else {
+        p.row
+    };
+    let mut frame = row_frame(p)
+        .fill(fill)
+        .inner_margin(egui::Margin::symmetric(13, 7))
+        .begin(ui);
     let body = &mut frame.content_ui;
     let group = body.unique_id();
-    body.set_min_width(body.available_width());
-    let contents = body
-        .add_enabled_ui(row.disabled_reason.is_none(), |ui| {
-            let text = |ui: &mut Ui| {
-                ui.horizontal_top(|ui| {
-                    if let Some(icon) = row.icon {
-                        icon.show(ui, p.ink_soft);
-                    }
-                    ui.vertical(|ui| {
-                        ui.set_width(ui.available_width());
-                        ui.add(Label::new(row.title).wrap());
-                        for detail in [row.description, row.disabled_reason].into_iter().flatten() {
-                            ui.add(
-                                Label::new(
-                                    RichText::new(detail).size(ty::SECONDARY).color(p.ink_soft),
-                                )
-                                .wrap(),
-                            );
-                        }
-                    });
-                });
-            };
-            if width < 560.0 {
-                text(ui);
-                ui.horizontal_wrapped(control).inner
-            } else {
-                ui.horizontal(|ui| {
-                    ui.set_min_height(32.0);
-                    let control_width = (ui.available_width() * 0.60).min(400.0);
-                    let text_width =
-                        ui.available_width() - control_width - ui.spacing().item_spacing.x;
-                    ui.allocate_ui_with_layout(
-                        vec2(text_width, 0.0),
-                        Layout::top_down(Align::Min),
-                        text,
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.set_min_width(control_width);
-                        control(ui)
-                    })
-                    .inner
-                })
-                .inner
-            }
-        })
-        .inner;
-    body.set_min_height(32.0);
-    let response = frame.allocate_space(ui);
-    if row.disabled_reason.is_none() {
-        frame.frame.fill = surface(p, state(&response));
-    }
-    frame.paint(ui);
+    body.visuals_mut().text_edit_bg_color = Some(fill);
+    let contents = labelled_control(body, &row, control);
+    let reset =
+        everywhere.is_some_and(|value| everywhere_line(body, value, row.disabled_reason.is_none()));
+    frame.end(ui);
     ui.ctx().accesskit_node_builder(group, |node| {
         node.set_role(egui::Role::Group);
         node.set_label(row.title);
@@ -127,7 +108,90 @@ pub fn setting_row<R>(ui: &mut Ui, row: Row<'_>, control: impl FnOnce(&mut Ui) -
             node.set_disabled();
         }
     });
-    contents
+    (contents, reset)
+}
+
+/// The two columns share a measured height, including when the description wraps.
+pub(super) fn labelled_control<R>(
+    ui: &mut Ui,
+    row: &Row<'_>,
+    control: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    let p = Palette::of(ui);
+    let details = [row.description, row.disabled_reason];
+    let gap = ui.spacing().item_spacing.x;
+    let width = ui.available_width();
+    let control_width = (width * 0.48).clamp(142.0, 400.0).min(width * 0.65);
+    let text_width = (width - control_width - gap).max(0.0);
+    let icon_width = row.icon.map_or(0.0, |_| 20.0 + gap);
+    let text = |value: &str, size, ink| {
+        ui.painter().layout(
+            value.into(),
+            FontId::proportional(size),
+            ink,
+            (text_width - icon_width).max(1.0),
+        )
+    };
+    let mut lines = vec![text(row.title, ty::BODY, p.ink)];
+    lines.extend(
+        details
+            .into_iter()
+            .flatten()
+            .map(|detail| text(detail, ty::SECONDARY, p.ink_soft)),
+    );
+    let text_height =
+        lines.iter().map(|line| line.size().y).sum::<f32>() + 3.0 * (lines.len() - 1) as f32;
+    let height = if lines.len() == 1 {
+        text_height.max(32.0)
+    } else {
+        (text_height + 7.0).max(48.0)
+    };
+    let (_, rect) = ui.allocate_space(vec2(width, height.ceil()));
+    let top = rect.center().y - text_height / 2.0;
+    if let Some(icon) = row.icon {
+        icon.paint(
+            ui.painter(),
+            egui::pos2(rect.left() + 10.0, top + lines[0].size().y / 2.0),
+            p.ink_soft,
+        );
+    }
+    let mut labels = ui.new_child(
+        UiBuilder::new()
+            .max_rect(Rect::from_min_max(
+                egui::pos2(rect.left() + icon_width, top),
+                egui::pos2(rect.left() + text_width, rect.bottom()),
+            ))
+            .layout(Layout::top_down(Align::Min)),
+    );
+    labels.spacing_mut().item_spacing.y = 3.0;
+    for line in lines {
+        labels.add(Label::new(line));
+    }
+    let mut trailing = ui.new_child(
+        UiBuilder::new()
+            .max_rect(Rect::from_min_max(
+                egui::pos2(rect.right() - control_width, rect.top()),
+                rect.max,
+            ))
+            .layout(Layout::right_to_left(Align::Center)),
+    );
+    control_enabled(&mut trailing, row.disabled_reason.is_none(), control)
+}
+
+pub(super) fn everywhere_line(ui: &mut Ui, value: &str, enabled: bool) -> bool {
+    let p = Palette::of(ui);
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(format!("Everywhere: {value}"))
+                .size(ty::SECONDARY)
+                .color(p.ink_soft),
+        );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            control_enabled(ui, enabled, |ui| button(ui, "Reset").clicked())
+        })
+        .inner
+    })
+    .inner
 }
 
 pub(super) fn row_frame(p: Palette) -> Frame {

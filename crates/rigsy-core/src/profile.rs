@@ -339,9 +339,20 @@ impl Profile {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Theme {
+    #[default]
+    Follow,
+    Light,
+    Dark,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Settings {
     pub active: String,
+    #[serde(default)]
+    pub theme: Theme,
     /// Follow running apps listed in profiles.
     #[serde(default)]
     pub follow_apps: bool,
@@ -361,11 +372,28 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             active: "Default".into(),
+            theme: Theme::default(),
             follow_apps: false,
             check_updates: updates_on(),
             device_pictures: false,
             picture_colours: BTreeMap::new(),
         }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn settings_theme_defaults_and_round_trips() {
+    assert_eq!(Settings::default().theme, Theme::Follow);
+    let old: Settings = toml::from_str("active = 'Work'\nfollow_apps = true").unwrap();
+    assert_eq!(old.theme, Theme::Follow);
+    assert_eq!(old.active, "Work");
+    assert!(old.follow_apps);
+    for (choice, name) in [(Theme::Follow, "follow"), (Theme::Light, "light"), (Theme::Dark, "dark")] {
+        let settings = Settings { theme: choice, ..old.clone() };
+        let file = toml::to_string(&settings).unwrap();
+        assert!(file.contains(&format!("theme = \"{name}\"")));
+        assert_eq!(toml::from_str::<Settings>(&file).unwrap(), settings);
     }
 }
 

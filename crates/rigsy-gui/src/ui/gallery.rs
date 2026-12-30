@@ -1,5 +1,6 @@
 use eframe::egui;
 use egui::{Id, ThemePreference, Ui};
+use rigsy_core::profile::Theme;
 
 use super::{icons::Icon, palette::Palette, parts::*, typography as ty};
 
@@ -10,7 +11,7 @@ pub struct Gallery {
     slider: SliderValue,
     undo: ChangedRow,
     report_rate: u16,
-    appearance: ThemePreference,
+    appearance: Theme,
     lights: bool,
     sound: bool,
     more: bool,
@@ -19,10 +20,19 @@ pub struct Gallery {
     nav: NavMotion,
     dismissed: [bool; 3],
     message: String,
+    apps: Vec<String>,
+    app_values: Vec<Option<i32>>,
+    scope: usize,
+    scoped_slider: SliderValue,
+    panel_slider: SliderValue,
+    adding_app: bool,
+    new_app: String,
 }
 
+pub const PAGE_COUNT: usize = 4;
+
 impl Gallery {
-    pub fn new(ctx: &egui::Context, theme: ThemePreference) -> Self {
+    pub fn new(ctx: &egui::Context, theme: ThemePreference, page: usize) -> Self {
         super::install(ctx);
         ctx.set_theme(theme);
         Self {
@@ -31,15 +41,37 @@ impl Gallery {
             slider: SliderValue::default(),
             undo: ChangedRow::default(),
             report_rate: 1000,
-            appearance: theme,
+            appearance: match theme {
+                ThemePreference::System => Theme::Follow,
+                ThemePreference::Light => Theme::Light,
+                ThemePreference::Dark => Theme::Dark,
+            },
             lights: true,
             sound: false,
             more: true,
             reduced_motion: false,
-            selected: 0,
+            selected: page - 1,
             nav: NavMotion::default(),
             dismissed: [false; 3],
             message: String::new(),
+            apps: [
+                "Counter-Strike 2",
+                "Blender",
+                "DaVinci Resolve",
+                "Visual Studio Code",
+                "Affinity Photo",
+                "OBS Studio",
+                "Adobe Premiere Pro",
+                "Microsoft Flight Simulator",
+            ]
+            .map(String::from)
+            .into(),
+            app_values: vec![Some(2400), None, None, None, None, None, None, None],
+            scope: 1,
+            scoped_slider: SliderValue::default(),
+            panel_slider: SliderValue::default(),
+            adding_app: false,
+            new_app: String::new(),
         }
     }
 
@@ -53,32 +85,20 @@ impl Gallery {
             }
         });
         section_heading(ui, "Devices");
-        if device_panel(
-            ui,
-            "Pulsefire Dart Wireless",
-            Icon::Mouse,
-            DeviceStatus::Battery(Battery {
-                percent: 82,
-                charging: true,
-            }),
-            |controls| {
-                controls.add(|ui| switch(ui, "Mouse lighting", &mut self.lights));
-                controls.add(|ui| button(ui, "Sensitivity"));
-                controls.add(|ui| button(ui, "On-board memory"));
-            },
-        ) {
-            self.message = "Pulsefire Dart Wireless selected".into();
-        }
-        if device_panel(
-            ui,
-            "QuadCast S",
-            Icon::Microphone,
-            DeviceStatus::Usb,
-            |controls| {
-                controls.add(|ui| switch(ui, "Microphone monitoring", &mut self.sound));
-            },
-        ) {
-            self.message = "QuadCast S selected".into();
+        let panels = devices();
+        if let Some(opened) = device_grid(ui, &panels, |index, controls| {
+            if index == 0 {
+                controls.add(Row::new("Lighting"), |ui| {
+                    switch(ui, "Lighting", &mut self.lights)
+                });
+                controls.add(Row::new("DPI"), |ui| ui.label(format!("{}", self.dpi)));
+            } else {
+                controls.add(Row::new("Hear own voice"), |ui| {
+                    switch(ui, "Hear own voice", &mut self.sound)
+                });
+            }
+        }) {
+            self.message = format!("{} selected", panels[opened].name);
         }
         if !self.message.is_empty() {
             ui.label(&self.message);
@@ -98,9 +118,6 @@ impl Gallery {
                 disabled_reason: None,
             },
             |ui| {
-                if self.undo.show(ui, dpi_row, now) {
-                    self.dpi = self.old_dpi;
-                }
                 if let Some(value) =
                     slider(ui, "Pointer speed", self.dpi, 200..=3200, &mut self.slider)
                 {
@@ -109,6 +126,9 @@ impl Gallery {
                 }
             },
         );
+        if self.undo.previous(dpi_row, now).is_some() && self.undo.show(ui, dpi_row, now) {
+            self.dpi = self.old_dpi;
+        }
         setting_row(
             ui,
             Row {
@@ -143,20 +163,120 @@ impl Gallery {
                 );
             },
         );
-        section_heading(ui, "Appearance");
+    }
+
+    fn appearance(&mut self, ui: &mut Ui) {
+        page_header(ui, "Appearance", |_| {});
+        section_heading(ui, "Theme and motion");
         setting_row(ui, Row::new("Theme"), |ui| {
             let choices = [
-                (ThemePreference::System, "Follow system"),
-                (ThemePreference::Light, "Light"),
-                (ThemePreference::Dark, "Dark"),
+                (Theme::Follow, "Follow system"),
+                (Theme::Light, "Light"),
+                (Theme::Dark, "Dark"),
             ];
             if drop_down(ui, "Theme", &mut self.appearance, &choices).changed() {
-                ui.ctx().set_theme(self.appearance);
+                ui.ctx().set_theme(match self.appearance {
+                    Theme::Follow => ThemePreference::System,
+                    Theme::Light => ThemePreference::Light,
+                    Theme::Dark => ThemePreference::Dark,
+                });
             }
         });
         setting_row(ui, Row::new("Reduce motion"), |ui| {
             switch(ui, "Reduce motion", &mut self.reduced_motion);
         });
+    }
+
+    fn per_app(&mut self, ui: &mut Ui) {
+        page_header(ui, "Per-app settings", |_| {});
+        section_heading(ui, "Sensitivity");
+        let previous = self.scope;
+        if scope_bar(ui, &self.apps, &mut self.scope).add_app {
+            self.adding_app = true;
+        }
+        if previous != self.scope {
+            self.scoped_slider = SliderValue::default();
+            self.panel_slider = SliderValue::default();
+        }
+        if self.adding_app {
+            ui.horizontal(|ui| {
+                ui.label("App name");
+                let field = ui.text_edit_singleline(&mut self.new_app);
+                let name = self.new_app.trim();
+                let enter =
+                    field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                if (button(ui, "Add").clicked() || enter)
+                    && !name.is_empty()
+                    && !self.apps.iter().any(|app| app == name)
+                {
+                    self.apps.push(name.into());
+                    self.app_values.push(None);
+                    self.scope = self.apps.len();
+                    self.scoped_slider = SliderValue::default();
+                    self.panel_slider = SliderValue::default();
+                    self.new_app.clear();
+                    self.adding_app = false;
+                }
+            });
+        }
+
+        let index = self.scope.checked_sub(1);
+        let own = index.and_then(|i| self.app_values[i]);
+        let value = own.unwrap_or(self.dpi);
+        let everywhere = self.dpi.to_string();
+        let row = Row {
+            description: Some("Set how far the pointer moves when you move the mouse."),
+            ..Row::new("Pointer speed")
+        };
+        let control = |ui: &mut Ui| {
+            slider(
+                ui,
+                "Pointer speed",
+                value,
+                200..=3200,
+                &mut self.scoped_slider,
+            )
+        };
+        let (change, reset) = if own.is_some() {
+            own_setting_row(ui, row, &everywhere, control)
+        } else {
+            (setting_row(ui, row, control), false)
+        };
+        self.set_scoped_dpi(change, reset);
+
+        section_heading(ui, "Devices");
+        let own = index.and_then(|i| self.app_values[i]);
+        let value = own.unwrap_or(self.dpi);
+        let everywhere = self.dpi.to_string();
+        let mut panel_change = (None, false);
+        device_grid(ui, &devices(), |index, controls| {
+            if index == 0 {
+                let control =
+                    |ui: &mut Ui| slider(ui, "DPI", value, 200..=3200, &mut self.panel_slider);
+                panel_change = if own.is_some() {
+                    controls.own_value(Row::new("DPI"), &everywhere, control)
+                } else {
+                    (controls.add(Row::new("DPI"), control), false)
+                };
+            } else {
+                controls.add(Row::new("Hear own voice"), |ui| {
+                    switch(ui, "Hear own voice", &mut self.sound)
+                });
+            }
+        });
+        self.set_scoped_dpi(panel_change.0, panel_change.1);
+    }
+
+    fn set_scoped_dpi(&mut self, changed: Option<i32>, reset: bool) {
+        if let Some(index) = self.scope.checked_sub(1) {
+            if reset {
+                self.app_values[index] = None;
+            } else if let Some(value) = changed {
+                self.app_values[index] = Some(value);
+            }
+        } else if let Some(value) = changed {
+            self.dpi = value;
+        }
     }
 
     fn notices(&mut self, ui: &mut Ui) {
@@ -208,7 +328,7 @@ impl Gallery {
 }
 
 impl Gallery {
-    pub(super) fn show(&mut self, ui: &mut Ui) {
+    pub(super) fn show(&mut self, ui: &mut Ui) -> (f32, f32) {
         let navigation_width = if ui.available_width() < 600.0 {
             152.0
         } else {
@@ -229,16 +349,29 @@ impl Gallery {
                     self.reduced_motion,
                 );
             });
-        egui::CentralPanel::default().show(ui, |ui| {
-            egui::ScrollArea::vertical()
-                .auto_shrink(false)
-                .show(ui, |ui| {
-                    self.home(ui);
-                    self.settings(ui);
-                    self.notices(ui);
-                    samples(ui);
-                });
-        });
+        let side = if ui.available_width() < 640.0 { 12 } else { 24 };
+        egui::CentralPanel::default()
+            .frame(egui::Frame::central_panel(ui.style()).inner_margin(egui::Margin::symmetric(side, 8)))
+            .show(ui, |ui| {
+                let page = egui::ScrollArea::vertical()
+                    .id_salt(self.selected)
+                    .auto_shrink(false)
+                    .show(ui, |ui| match self.selected {
+                        0 => {
+                            self.home(ui);
+                            self.settings(ui);
+                        }
+                        1 => {
+                            self.appearance(ui);
+                            self.notices(ui);
+                            icons(ui);
+                        }
+                        2 => self.per_app(ui),
+                        _ => samples(ui),
+                    });
+                (page.content_size.y, page.inner_rect.height())
+            })
+            .inner
     }
 }
 
@@ -248,7 +381,25 @@ impl eframe::App for Gallery {
     }
 }
 
-fn nav_items() -> [NavItem<'static>; 3] {
+fn devices() -> [DevicePanel<'static>; 2] {
+    [
+        DevicePanel {
+            name: "Pulsefire Dart Wireless",
+            icon: Icon::Mouse,
+            status: DeviceStatus::Battery(Battery {
+                percent: 82,
+                charging: true,
+            }),
+        },
+        DevicePanel {
+            name: "QuadCast S",
+            icon: Icon::Microphone,
+            status: DeviceStatus::Usb,
+        },
+    ]
+}
+
+fn nav_items() -> [NavItem<'static>; PAGE_COUNT] {
     [
         NavItem {
             name: "Home",
@@ -256,20 +407,25 @@ fn nav_items() -> [NavItem<'static>; 3] {
             status: "",
         },
         NavItem {
-            name: "Devices",
-            icon: Icon::Keyboard,
-            status: "2",
+            name: "Appearance",
+            icon: Icon::Settings,
+            status: "",
         },
         NavItem {
-            name: "Profiles",
+            name: "Per-app settings",
             icon: Icon::Profiles,
-            status: "Default",
+            status: "",
+        },
+        NavItem {
+            name: "Control states",
+            icon: Icon::Keyboard,
+            status: "",
         },
     ]
 }
 
 fn samples(ui: &mut Ui) {
-    section_heading(ui, "Control states");
+    page_header(ui, "Control states", |_| {});
     for (label, state) in [
         ("Rest", State::Rest),
         ("Hover", State::Hover),
@@ -278,15 +434,16 @@ fn samples(ui: &mut Ui) {
         ("Disabled", State::Disabled),
     ] {
         ui.push_id(label, |ui| {
-            section_heading(ui, label);
+            ui.add_space(8.0);
+            ui.label(ty::strong(label, ty::SECTION));
             preview(ui, state, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     button(ui, "Rename");
                     main_button(ui, "Apply");
                     dangerous_button(ui, "Delete profile");
                     icon_button(ui, Icon::Undo, "Undo");
-                    switch(ui, "Lighting enabled", &mut true);
-                    switch(ui, "Microphone monitoring", &mut false);
+                    ui.label("Lighting");
+                    switch(ui, "Lighting", &mut true);
                     drop_down(ui, "Lighting effect", &mut 0, &[(0, "Wave"), (1, "Ripple")]);
                     segmented(ui, "Playback", &mut 0, &[(0, "Once"), (1, "Repeat")]);
                 });
@@ -299,46 +456,15 @@ fn samples(ui: &mut Ui) {
                         ..Row::new("Brightness")
                     },
                     |ui| {
-                        let mut changed = ChangedRow::default();
-                        let id = Id::unique("brightness");
-                        changed.record(id, "80", 0.0);
-                        changed.show(ui, id, 0.0);
                         slider(ui, "Brightness", 60, 0..=100, &mut SliderValue::default());
-                    },
-                );
-                expander(ui, "Equaliser", Some(Icon::Sound), &mut false, |_| {});
-                device_panel(
-                    ui,
-                    "Alloy Origins",
-                    Icon::Keyboard,
-                    DeviceStatus::Usb,
-                    |controls| {
-                        controls.add(|ui| button(ui, "Lighting"));
-                    },
-                );
-                info_bar(
-                    ui,
-                    Severity::Info,
-                    "The Default profile is active.",
-                    Some("Profiles"),
-                );
-                ui.allocate_ui_with_layout(
-                    egui::vec2(200.0, 36.0),
-                    egui::Layout::top_down(egui::Align::Min),
-                    |ui| {
-                        navigation(
-                            ui,
-                            Id::unique("sample-navigation"),
-                            &nav_items()[..1],
-                            &mut 0,
-                            &mut NavMotion::default(),
-                            true,
-                        );
                     },
                 );
             });
         });
     }
+}
+
+fn icons(ui: &mut Ui) {
     section_heading(ui, "Icons");
     ui.horizontal_wrapped(|ui| {
         for (icon, name) in Icon::ALL.into_iter().chain([(Icon::More, "More")]) {

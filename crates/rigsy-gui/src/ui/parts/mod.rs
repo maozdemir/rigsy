@@ -5,11 +5,13 @@ mod controls;
 mod feedback;
 mod navigation;
 mod rows;
+mod scope;
 
 pub use controls::*;
 pub use feedback::*;
 pub use navigation::*;
 pub use rows::*;
+pub use scope::*;
 
 use super::palette::Palette;
 
@@ -27,11 +29,12 @@ const PREVIEW: &str = "gallery-widget-state";
 pub fn preview<R>(ui: &mut Ui, state: State, contents: impl FnOnce(&mut Ui) -> R) -> R {
     let key = egui::Id::unique(PREVIEW);
     ui.ctx().data_mut(|data| data.insert_temp(key, state));
-    let response = ui.add_enabled_ui(state != State::Disabled, |ui| {
+    let response = control_enabled(ui, state != State::Disabled, |ui| {
         let widgets = &mut ui.visuals_mut().widgets;
         let fill = match state {
             State::Hover => widgets.hovered,
             State::Pressed => widgets.active,
+            State::Disabled => widgets.noninteractive,
             _ => widgets.inactive,
         };
         widgets.inactive = fill;
@@ -39,7 +42,22 @@ pub fn preview<R>(ui: &mut Ui, state: State, contents: impl FnOnce(&mut Ui) -> R
         contents(ui)
     });
     ui.ctx().data_mut(|data| data.remove::<State>(key));
-    response.inner
+    response
+}
+
+fn control_enabled<R>(ui: &mut Ui, enabled: bool, contents: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.add_enabled_ui(enabled, |ui| {
+        if !ui.is_enabled() {
+            let p = Palette::of(ui);
+            let disabled = &mut ui.visuals_mut().widgets.noninteractive;
+            disabled.bg_fill = p.row;
+            disabled.weak_bg_fill = p.row;
+            disabled.fg_stroke.color = p.disabled_ink;
+            disabled.bg_stroke.color = p.disabled_line;
+        }
+        contents(ui)
+    })
+    .inner
 }
 
 fn state(response: &Response) -> State {

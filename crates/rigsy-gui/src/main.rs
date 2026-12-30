@@ -76,7 +76,7 @@ fn run() -> anyhow::Result<Option<(Verified, bool)>> {
             Some("--demo") => demo = true,
             // A device-free demo for photographing the shared controls.
             Some("--gallery") => {
-                gallery = Some(match args.peek().and_then(|arg| arg.to_str()) {
+                let theme = match args.peek().and_then(|arg| arg.to_str()) {
                     Some("light") => {
                         args.next();
                         egui::ThemePreference::Light
@@ -86,7 +86,14 @@ fn run() -> anyhow::Result<Option<(Verified, bool)>> {
                         egui::ThemePreference::Dark
                     }
                     _ => egui::ThemePreference::System,
-                });
+                };
+                let mut page = 1;
+                if let Some(number) = args.peek().and_then(|arg| arg.to_str()).filter(|arg| !arg.starts_with('-')) {
+                    page = number.parse().ok().filter(|page| (1..=ui::gallery::PAGE_COUNT).contains(page))
+                        .ok_or_else(|| anyhow::anyhow!("gallery page must be from 1 to {}", ui::gallery::PAGE_COUNT))?;
+                    args.next();
+                }
+                gallery = Some((theme, page));
             }
             Some("--config") => {
                 config = Some(PathBuf::from(args.next().ok_or_else(|| anyhow::anyhow!("--config needs a folder"))?))
@@ -107,12 +114,12 @@ fn run() -> anyhow::Result<Option<(Verified, bool)>> {
             .with_min_inner_size([940.0, 640.0]),
         ..Default::default()
     };
-    if let Some(preference) = gallery {
+    if let Some((preference, page)) = gallery {
         options.viewport = options.viewport.with_min_inner_size([420.0, 480.0]);
         eframe::run_native(
             "rigsy-gallery",
             options,
-            Box::new(move |cc| Ok(Box::new(ui::gallery::Gallery::new(&cc.egui_ctx, preference)))),
+            Box::new(move |cc| Ok(Box::new(ui::gallery::Gallery::new(&cc.egui_ctx, preference, page)))),
         )
         .map_err(|e| anyhow::anyhow!("could not open a window: {e}"))?;
         return Ok(None);

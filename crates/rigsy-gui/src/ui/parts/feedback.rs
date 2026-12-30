@@ -1,7 +1,9 @@
 use eframe::egui;
-use egui::{vec2, Align, Label, Layout, Response, RichText, Ui};
+use egui::{vec2, Align, Label, Layout, Rect, Response, RichText, Sense, Ui, UiBuilder};
 
-use super::{action_row, button, icon_button};
+use super::{
+    button, describe, everywhere_line, focus, icon_button, labelled_control, state, surface, Row,
+};
 use crate::ui::{icons::Icon, palette::Palette, typography as ty};
 
 #[derive(Clone, Copy)]
@@ -51,8 +53,9 @@ pub fn info_bar(ui: &mut Ui, severity: Severity, text: &str, action: Option<&str
                 let reserved = if action.is_some() { 145.0 } else { 45.0 };
                 ui.allocate_ui_with_layout(
                     vec2((width - reserved).max(32.0), 32.0),
-                    Layout::top_down(Align::Min),
+                    Layout::left_to_right(Align::Center),
                     |ui| {
+                        ui.set_min_size(vec2((width - reserved).max(32.0), 32.0));
                         ui.add(Label::new(RichText::new(text).color(ink)).wrap());
                     },
                 );
@@ -138,50 +141,151 @@ pub enum DeviceStatus {
 
 pub struct QuickControls<'a> {
     ui: &'a mut Ui,
-    remaining: u8,
 }
 
 impl QuickControls<'_> {
-    pub fn add<R>(&mut self, control: impl FnOnce(&mut Ui) -> R) -> Option<R> {
-        if self.remaining == 0 {
-            return None;
-        }
-        self.remaining -= 1;
-        Some(self.ui.scope(control).inner)
+    pub fn add<R>(&mut self, row: Row<'_>, control: impl FnOnce(&mut Ui) -> R) -> R {
+        self.show(row, None, control).0
+    }
+
+    pub fn own_value<R>(
+        &mut self,
+        row: Row<'_>,
+        everywhere: &str,
+        control: impl FnOnce(&mut Ui) -> R,
+    ) -> (R, bool) {
+        self.show(row, Some(everywhere), control)
+    }
+
+    fn show<R>(
+        &mut self,
+        row: Row<'_>,
+        everywhere: Option<&str>,
+        control: impl FnOnce(&mut Ui) -> R,
+    ) -> (R, bool) {
+        let p = Palette::of(self.ui);
+        let fill = if everywhere.is_some() {
+            p.own_fill
+        } else {
+            p.row
+        };
+        egui::Frame::new()
+            .fill(fill)
+            .corner_radius(4)
+            .inner_margin(egui::Margin::symmetric(7, 2))
+            .show(self.ui, |ui| {
+                ui.visuals_mut().text_edit_bg_color = Some(fill);
+                let response = labelled_control(ui, &row, control);
+                let reset = everywhere
+                    .is_some_and(|value| everywhere_line(ui, value, row.disabled_reason.is_none()));
+                (response, reset)
+            })
+            .inner
     }
 }
 
-pub fn device_panel(
+pub struct DevicePanel<'a> {
+    pub name: &'a str,
+    pub icon: Icon,
+    pub status: DeviceStatus,
+}
+
+pub fn device_grid(
     ui: &mut Ui,
-    name: &str,
-    icon: Icon,
-    status: DeviceStatus,
-    controls: impl FnOnce(&mut QuickControls<'_>),
-) -> bool {
+    panels: &[DevicePanel<'_>],
+    mut controls: impl FnMut(usize, &mut QuickControls<'_>),
+) -> Option<usize> {
     let p = Palette::of(ui);
-    egui::Frame::new()
+    let width = ui.available_width();
+    let columns = if ui.ctx().viewport_rect().width() >= 760.0 {
+        2
+    } else {
+        1
+    };
+    let gap = ui.spacing().item_spacing.x;
+    let panel_width = (width - (columns - 1) as f32 * gap) / columns as f32;
+    let style = egui::Frame::new()
         .fill(p.row)
         .stroke(egui::Stroke::new(1.0, p.line))
         .corner_radius(5)
-        .show(ui, |ui| {
-            let trailing_width = match status {
-                DeviceStatus::Battery(Battery { charging: true, .. }) => 118.0,
-                DeviceStatus::Battery(_) => 66.0,
-                DeviceStatus::Usb => 62.0,
-            };
-            let open = action_row(ui, name, Some(icon), trailing_width, |ui| {
-                match status {
+        .inner_margin(egui::Margin::symmetric(6, 6));
+    let mut opened = None;
+    for (row, panels) in panels.chunks(columns).enumerate() {
+        let origin = ui.next_widget_position();
+        let mut frames = Vec::with_capacity(panels.len());
+        let mut height: f32 = 0.0;
+        for (column, panel) in panels.iter().enumerate() {
+            let index = row * columns + column;
+            let left = origin + vec2(column as f32 * (panel_width + gap), 0.0);
+            let mut cell =
+                ui.new_child(UiBuilder::new().id_salt(index).max_rect(Rect::from_min_max(
+                    left,
+                    egui::pos2(left.x + panel_width, ui.max_rect().bottom().max(left.y)),
+                )));
+            let mut frame = style.begin(&mut cell);
+            let body = &mut frame.content_ui;
+            if panel_header(body, panel).clicked() {
+                opened = Some(index);
+            }
+            let (_, line) = body.allocate_space(vec2(body.available_width(), 1.0));
+            body.painter().rect_filled(line, 0, p.line);
+            controls(index, &mut QuickControls { ui: body });
+            height = height.max(body.min_size().y);
+            frames.push((cell, frame));
+        }
+        for (mut cell, mut frame) in frames {
+            let origin = frame.content_ui.min_rect().min;
+            frame.content_ui.expand_to_include_rect(Rect::from_min_size(origin, vec2(0.0, height)));
+            frame.end(&mut cell);
+        }
+        ui.advance_cursor_after_rect(Rect::from_min_size(
+            origin,
+            vec2(width, height + style.total_margin().sum().y),
+        ));
+    }
+    opened
+}
+
+fn panel_header(ui: &mut Ui, panel: &DevicePanel<'_>) -> Response {
+    let p = Palette::of(ui);
+    let width = ui.available_width();
+    let backdrop = ui.painter().add(egui::Shape::Noop);
+    let trailing = match panel.status {
+        DeviceStatus::Battery(Battery { charging: true, .. }) => 118.0,
+        DeviceStatus::Battery(_) => 66.0,
+        DeviceStatus::Usb => 60.0,
+    };
+    let name_width = (width - trailing - 34.0 - 4.0 * ui.spacing().item_spacing.x).max(30.0);
+    let rect = ui
+        .horizontal(|ui| {
+            ui.set_min_size(vec2(width, 34.0));
+            ui.add_space(7.0);
+            panel.icon.show(ui, p.ink_soft);
+            ui.allocate_ui_with_layout(
+                vec2(name_width, 20.0),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.set_min_width(name_width);
+                    ui.add(Label::new(ty::strong(panel.name, ty::BODY)).truncate())
+                        .on_hover_text(panel.name);
+                },
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_space(7.0);
+                match panel.status {
                     DeviceStatus::Battery(battery) => battery_sign(ui, battery),
                     DeviceStatus::Usb => connection_text(ui, Connection::Usb),
                 };
-            })
-            .clicked();
-            ui.horizontal_wrapped(|ui| {
-                ui.add_space(12.0);
-                controls(&mut QuickControls { ui, remaining: 3 });
             });
-            ui.add_space(5.0);
-            open
         })
-        .inner
+        .response
+        .rect;
+    let response = ui.interact(rect, ui.auto_id_with(panel.name), Sense::click());
+    describe(&response, egui::Role::Button, panel.name);
+    ui.painter().set(
+        backdrop,
+        egui::epaint::RectShape::filled(rect, 4, surface(p, state(&response))),
+    );
+    focus(ui, &response);
+    response
 }
