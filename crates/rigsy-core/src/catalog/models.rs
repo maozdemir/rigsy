@@ -54,6 +54,16 @@ pub static MODELS: &[Model] = &[
     },
     // Mice
     Model {
+        slug: G502_X,
+        name: "G502 X LIGHTSPEED",
+        kind: Kind::Mouse,
+        usb_ids: &[(VID_LOGITECH, 0xc098)],
+        ifaces: &[],
+        protocol: Protocol::Hidpp,
+        layout: LayoutId::PlainMouse,
+        tested: false,
+    },
+    Model {
         slug: "pulsefire-dart",
         name: "Pulsefire Dart",
         kind: Kind::Mouse,

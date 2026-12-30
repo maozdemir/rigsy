@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=Rigsy
-Comment=Unofficial control app for HyperX devices
+Comment=Unofficial control app for HyperX and Logitech devices
 Exec=rigsy-gui
 Icon=input-gaming
 Terminal=false

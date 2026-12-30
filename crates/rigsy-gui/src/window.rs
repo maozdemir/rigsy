@@ -20,13 +20,14 @@ impl eframe::App for App {
         if self.notice.as_ref().is_some_and(|(_, bad, t)| t.elapsed().as_secs() >= if *bad { 12 } else { 4 }) {
             self.notice = None;
         }
+        let devices = self.manager.devices();
         self.running.wanted.store(
-            self.settings.follow_apps || matches!(self.view, View::Profiles),
+            self.settings.follow_apps || matches!(self.view, View::Profiles)
+                || devices.iter().any(|d| !d.simulated && d.model.has_logitech_battery()),
             Ordering::Relaxed,
         );
         self.follow();
 
-        let devices = self.manager.devices();
         let shown = self.device.as_ref().and_then(|id| devices.iter().find(|d| d.id == *id)).cloned();
         let shown = shown.or_else(|| {
             let first = devices.first().cloned()?;

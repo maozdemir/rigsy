@@ -7,7 +7,7 @@
   <Product Id="*" Name="Rigsy" Language="1033" Version="$(var.Version)"
            Manufacturer="Rigsy contributors" UpgradeCode="5B0B9C5E-6C1B-4B43-9E0D-2E6B8B7D1F34">
     <Package InstallerVersion="500" Compressed="yes" InstallScope="perMachine"
-             Description="Unofficial control app for HyperX devices" />
+             Description="Unofficial control app for HyperX and Logitech devices" />
     <MajorUpgrade DowngradeErrorMessage="A newer version of Rigsy is already installed." />
     <Media Id="1" Cabinet="rigsy.cab" EmbedCab="yes" />
 
@@ -32,7 +32,7 @@
           <Component Id="App" Guid="4AA7D1EA-CAC8-478E-A7AA-F111EB1FD8DD" Win64="yes">
             <File Id="AppExe" Source="$(var.Bin)/rigsy-gui.exe" KeyPath="yes">
               <Shortcut Id="StartMenu" Directory="ProgramMenuFolder" Name="Rigsy"
-                        Description="Unofficial control app for HyperX devices"
+                        Description="Unofficial control app for HyperX and Logitech devices"
                         WorkingDirectory="INSTALLDIR" Icon="Rigsy.ico" Advertise="yes" />
             </File>
           </Component>

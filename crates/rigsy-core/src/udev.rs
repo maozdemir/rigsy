@@ -19,6 +19,12 @@ pub fn rules() -> String {
             );
         }
     }
+    let _ = writeln!(
+        out,
+        "\n# Logitech LIGHTSPEED receiver\nKERNEL==\"hidraw*\", ATTRS{{idVendor}}==\"{:04x}\", ATTRS{{idProduct}}==\"{:04x}\", TAG+=\"uaccess\"",
+        crate::catalog::VID_LOGITECH,
+        crate::catalog::LIGHTSPEED_RECEIVER,
+    );
     out
 }
 

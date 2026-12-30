@@ -62,7 +62,7 @@ enum Command {
     Battery,
     /// Set a device's lighting in the active profile.
     Light(LightArgs),
-    /// Set DPI stages and polling rate on a mouse that supports it.
+    /// Read or set sensitivity and polling rate on a supported mouse.
     Pointer(PointerArgs),
     /// Change headset settings.
     Headset(HeadsetArgs),
@@ -128,13 +128,13 @@ enum EffectName {
 #[derive(Args)]
 struct PointerArgs {
     device: String,
-    /// One to five DPI stages, e.g. 400,800,1600.
+    /// Live DPI for Logitech, or DPI stages for the Pulsefire Dart.
     #[arg(long, value_delimiter = ',')]
     dpi: Vec<u16>,
     /// Which stage to use now, counting from 1.
     #[arg(long)]
     stage: Option<usize>,
-    /// 125, 250, 500 or 1000.
+    /// Polling rate in Hz, from the mouse’s supported choices.
     #[arg(long)]
     poll_rate: Option<u16>,
     /// Also store the settings in the mouse's own memory.

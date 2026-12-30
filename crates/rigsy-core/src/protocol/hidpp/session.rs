@@ -82,11 +82,39 @@ pub enum Error {
     UnsupportedValue,
     #[error("invalid HID++ reply payload")]
     InvalidReply,
+    #[error("HID++ command is outside the allow-list")]
+    CommandNotAllowed,
 }
 
 impl From<c::InvalidPayload> for Error {
     fn from(_: c::InvalidPayload) -> Self {
         Self::InvalidReply
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Cache {
+    features: HashMap<u16, Option<FeatureIndex>>,
+    ping_cookie: u8,
+}
+
+impl Cache {
+    pub(crate) fn run<T>(
+        &mut self,
+        io: &mut dyn Transport,
+        target: Target,
+        options: Options,
+        act: impl FnOnce(&mut Session<'_>) -> T,
+    ) -> T {
+        let mut session = Session::new(io, target, options).expect("valid endpoint options");
+        session.cache = std::mem::take(self);
+        let result = act(&mut session);
+        *self = session.cache;
+        result
+    }
+
+    pub(crate) fn forget_features(&mut self) {
+        self.features.clear();
     }
 }
 
@@ -97,8 +125,7 @@ pub struct Session<'a> {
     target: Target,
     index: u8,
     options: Options,
-    features: HashMap<u16, Option<FeatureIndex>>,
-    ping_cookie: u8,
+    cache: Cache,
 }
 
 impl<'a> Session<'a> {
@@ -111,14 +138,13 @@ impl<'a> Session<'a> {
             target,
             index: target.index()?,
             options,
-            features: HashMap::new(),
-            ping_cookie: 0,
+            cache: Cache::default(),
         })
     }
 
     pub fn version(&mut self) -> Result<Version, Error> {
-        self.ping_cookie = self.ping_cookie.wrapping_add(1);
-        let cookie = self.ping_cookie;
+        self.cache.ping_cookie = self.cache.ping_cookie.wrapping_add(1);
+        let cookie = self.cache.ping_cookie;
         match self.execute(0, c::PING, &[0, 0, cookie], |data| {
             data.get(2) == Some(&cookie)
         }) {
@@ -130,13 +156,13 @@ impl<'a> Session<'a> {
 
     /// Root lookup caches both present and absent feature IDs for this device.
     pub fn feature_index(&mut self, id: u16) -> Result<Option<FeatureIndex>, Error> {
-        if let Some(&entry) = self.features.get(&id) {
+        if let Some(&entry) = self.cache.features.get(&id) {
             return Ok(entry);
         }
         let data = self.execute(0, c::LOOKUP, &id.to_be_bytes(), |_| true)?;
         let feature = c::lookup(&data)?;
         let entry = (feature.index != 0 || id == c::ROOT).then_some(feature);
-        self.features.insert(id, entry);
+        self.cache.features.insert(id, entry);
         Ok(entry)
     }
 
@@ -155,6 +181,19 @@ impl<'a> Session<'a> {
             name.extend_from_slice(c::name_chunk(&data, len - name.len())?);
         }
         String::from_utf8(name).map_err(|_| Error::InvalidReply)
+    }
+
+    pub fn device_type(&mut self) -> Result<u8, Error> {
+        Ok(c::first(&self.call(c::DEVICE_TYPE, &[])?)?)
+    }
+
+    /// 8100 function 2, byte zero: 1 is on-board, 2 is host mode.
+    pub fn onboard_mode(&mut self) -> Result<bool, Error> {
+        match c::first(&self.call(c::GET_MODE, &[])?)? {
+            1 => Ok(true),
+            2 => Ok(false),
+            _ => Err(Error::InvalidReply),
+        }
     }
 
     pub fn battery(&mut self) -> Result<Battery, Error> {
@@ -225,13 +264,16 @@ impl<'a> Session<'a> {
         parameters: &[u8],
         accepts: impl Fn(&[u8]) -> bool,
     ) -> Result<Vec<u8>, Error> {
+        if !c::allowed(command, parameters) {
+            return Err(Error::CommandNotAllowed);
+        }
         let request = Request::new(
             self.index,
             index,
             command.function,
             self.options.software_id,
         )?;
-        let result = self.exchange(request, parameters, accepts);
+        let result = self.exchange(request, parameters, accepts, c::is_write(command));
         if matches!(
             result,
             Err(Error::ReceiverUnavailable
@@ -239,7 +281,7 @@ impl<'a> Session<'a> {
                 | Error::Transport(_)
                 | Error::Device(DeviceError::Feature(6)))
         ) {
-            self.features.clear();
+            self.cache.forget_features();
         }
         result
     }
@@ -249,9 +291,10 @@ impl<'a> Session<'a> {
         request: Request,
         parameters: &[u8],
         accepts: impl Fn(&[u8]) -> bool,
+        write: bool,
     ) -> Result<Vec<u8>, Error> {
         let report = request.encode(self.options.report_size, parameters)?;
-        let mut retries = self.options.busy_retries;
+        let mut retries = if write { 0 } else { self.options.busy_retries };
         loop {
             self.io.send(&report)?;
             match self.wait_for_reply(request, &accepts) {

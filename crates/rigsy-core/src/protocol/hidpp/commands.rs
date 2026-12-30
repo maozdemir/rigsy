@@ -10,11 +10,12 @@ pub(super) const BATTERY_VOLTAGE: u16 = 0x1001;
 pub(super) const UNIFIED_BATTERY: u16 = 0x1004;
 pub(super) const ADJUSTABLE_DPI: u16 = 0x2201;
 pub(super) const REPORT_RATE: u16 = 0x8060;
+const ONBOARD_PROFILES: u16 = 0x8100;
 
 #[derive(Clone, Copy)]
 pub(super) struct Command {
-    pub feature: u16,
-    pub function: u8,
+    pub(super) feature: u16,
+    pub(super) function: u8,
 }
 
 impl Command {
@@ -29,6 +30,7 @@ pub(super) const FEATURE_COUNT: Command = Command::new(FEATURE_SET, 0);
 pub(super) const FEATURE_AT: Command = Command::new(FEATURE_SET, 1);
 pub(super) const NAME_LENGTH: Command = Command::new(DEVICE_NAME, 0);
 pub(super) const NAME_CHUNK: Command = Command::new(DEVICE_NAME, 1);
+pub(super) const DEVICE_TYPE: Command = Command::new(DEVICE_NAME, 2);
 pub(super) const BATTERY_READS: [Command; 3] = [
     Command::new(UNIFIED_BATTERY, 1),
     Command::new(BATTERY_LEVEL, 0),
@@ -41,6 +43,27 @@ pub(super) const SET_DPI: Command = Command::new(ADJUSTABLE_DPI, 3);
 pub(super) const RATE_LIST: Command = Command::new(REPORT_RATE, 0);
 pub(super) const GET_RATE: Command = Command::new(REPORT_RATE, 1);
 pub(super) const SET_RATE: Command = Command::new(REPORT_RATE, 2);
+pub(super) const GET_MODE: Command = Command::new(ONBOARD_PROFILES, 2);
+
+/// Only these feature/function pairs may reach the wire. Root lookup is
+/// restricted to the features used by these builders and the read-only probe.
+pub(super) fn allowed(command: Command, parameters: &[u8]) -> bool {
+    match (command.feature, command.function) {
+        (ROOT, 0) => matches!(parameters, [hi, lo] if matches!(
+            u16::from_be_bytes([*hi, *lo]),
+            ROOT | FEATURE_SET | DEVICE_NAME | BATTERY_LEVEL | BATTERY_VOLTAGE
+                | UNIFIED_BATTERY | ADJUSTABLE_DPI | REPORT_RATE | ONBOARD_PROFILES
+        )),
+        (ROOT, 1) | (FEATURE_SET, 0..=1) | (DEVICE_NAME, 0..=2)
+        | (BATTERY_LEVEL | BATTERY_VOLTAGE, 0) | (UNIFIED_BATTERY, 1)
+        | (ADJUSTABLE_DPI, 0..=3) | (REPORT_RATE, 0..=2) | (ONBOARD_PROFILES, 2) => true,
+        _ => false,
+    }
+}
+
+pub(super) fn is_write(command: Command) -> bool {
+    matches!((command.feature, command.function), (ADJUSTABLE_DPI, 3) | (REPORT_RATE, 2))
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Version {

@@ -1,18 +1,19 @@
 # Rigsy
 
-An unofficial control app for HyperX keyboards, mice, headsets and microphones,
-written in Rust from the USB layer to the interface.
+Unofficial control app for HyperX and Logitech devices, written in Rust from
+the USB layer to the interface.
 
 Rigsy was called Halyard up to 0.3.0.
 
 ![Painting keys on a simulated Alloy Origins](docs/screenshot.png)
 
 Rigsy is an independent project. It is not made, endorsed or supported by
-HyperX or HP. HyperX and the product names are trademarks of their owners and
+HyperX, HP or Logitech. The brands and product names are trademarks of their owners and
 are used here only to say which hardware works.
 
 > Cloud III S Wireless has been tested on real hardware. The Pulsefire Dart
-> encoders are checked against captured USB traffic. Other models are tested
+> encoders are checked against captured USB traffic. G502 X LIGHTSPEED reads were
+> tested through its receiver. Cable and live writes are unverified. Other models are tested
 > with simulated devices. macOS is untested.
 
 ## What it does
@@ -30,6 +31,8 @@ What works depends on the model:
 
 | Devices | Supported |
 | --- | --- |
+| G502 X LIGHTSPEED (receiver and cable) | Battery, live DPI and polling rate. Receiver reads tested on real hardware. |
+| Other HID++ mice on the LIGHTSPEED receiver | Name and battery. Not tested on real hardware. |
 | Pulsefire Dart (wired and wireless) | Lighting, DPI, polling rate, buttons, macros, on-board memory |
 | Pulsefire Haste, Surge, FPS Pro, Core, Raid | Lighting |
 | Alloy Origins, Origins Core, Origins 60, Origins 65, Elite 2 | Lighting |

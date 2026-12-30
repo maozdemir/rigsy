@@ -131,3 +131,22 @@ fn decoders_check_short_and_malformed_payloads() {
     }
     assert!(c::battery(c::UNIFIED_BATTERY, &[1, 2, 3]).is_err());
 }
+
+#[test]
+fn command_allow_list_is_exact() {
+    use super::commands::{allowed, is_write, Command};
+    let pairs = [
+        (0, 0), (0, 1), (1, 0), (1, 1), (5, 0), (5, 1), (5, 2),
+        (0x1000, 0), (0x1001, 0), (0x1004, 1), (0x2201, 0), (0x2201, 1),
+        (0x2201, 2), (0x2201, 3), (0x8060, 0), (0x8060, 1), (0x8060, 2), (0x8100, 2),
+    ];
+    for feature in 0..=u16::MAX {
+        for function in 0..16 {
+            let cmd = Command { feature, function };
+            assert_eq!(allowed(cmd, &[0, 5]), pairs.contains(&(feature, function)));
+            assert_eq!(is_write(cmd), [(0x2201, 3), (0x8060, 2)].contains(&(feature, function)));
+        }
+        assert_eq!(allowed(Command { feature: 0, function: 0 }, &feature.to_be_bytes()),
+            [0, 1, 5, 0x1000, 0x1001, 0x1004, 0x2201, 0x8060, 0x8100].contains(&feature));
+    }
+}

@@ -7,6 +7,9 @@ use crate::{
 
 pub const VID_KINGSTON: u16 = 0x0951;
 pub const VID_HP: u16 = 0x03f0;
+pub const VID_LOGITECH: u16 = 0x046d;
+pub(crate) const LIGHTSPEED_RECEIVER: u16 = 0xc547;
+pub const G502_X: &str = "g502-x-lightspeed";
 
 /// Narrows a USB device down to the HID interface that takes commands. Rules
 /// are tried in order; the first that matches anything wins.
@@ -64,6 +67,14 @@ impl Model {
         self.protocol == Protocol::Dart
     }
 
+    pub fn has_live_pointer(&self) -> bool {
+        self.protocol == Protocol::Hidpp && self.slug == G502_X
+    }
+
+    pub fn has_logitech_battery(&self) -> bool {
+        self.protocol == Protocol::Hidpp
+    }
+
     pub fn has_audio(&self) -> bool {
         self.is_headset() || matches!(self.protocol, Protocol::Universal(_) | Protocol::QuadCast2S)
     }
@@ -75,6 +86,16 @@ impl Model {
 
 mod models;
 pub use models::MODELS;
+pub(crate) const OTHER_HIDPP_MOUSE: Model = Model {
+    slug: "logitech-mouse",
+    name: "Logitech mouse",
+    kind: Kind::Mouse,
+    usb_ids: &[],
+    ifaces: &[],
+    protocol: Protocol::Hidpp,
+    layout: LayoutId::PlainMouse,
+    tested: false,
+};
 
 pub fn by_usb(vid: u16, pid: u16) -> Option<&'static Model> {
     MODELS.iter().find(|m| m.usb_ids.contains(&(vid, pid)))

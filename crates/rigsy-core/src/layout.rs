@@ -245,6 +245,7 @@ static HEADSET: LazyLock<Layout> =
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LayoutId {
+    PlainMouse,
     Origins,
     Elite2,
     OriginsCore,
@@ -261,9 +262,13 @@ pub enum LayoutId {
     AudioMicrophone,
 }
 
+static PLAIN_MOUSE: LazyLock<Layout> =
+    LazyLock::new(|| Layout { body: Body::Mouse, width: 6.0, height: 11.0, leds: Vec::new() });
+
 impl LayoutId {
     pub fn get(self) -> &'static Layout {
         match self {
+            LayoutId::PlainMouse => &PLAIN_MOUSE,
             LayoutId::Origins => &ORIGINS,
             LayoutId::Elite2 => &ELITE2,
             LayoutId::OriginsCore => &ORIGINS_CORE,

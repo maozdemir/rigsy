@@ -4,7 +4,9 @@ pub(super) fn scan_demo(shared: &Shared) {
     if shared.devices.lock().unwrap().is_empty() {
         for slug in DEMO_MODELS {
             let model = catalog::by_slug(slug).expect("demo model is in the catalogue");
-            add(shared, model, format!("sim:{slug}"), Ok(Box::new(Sim::new(model.protocol))));
+            if !model.has_logitech_battery() {
+                add(shared, model, format!("sim:{slug}"), Ok(Box::new(Sim::new(model.protocol))));
+            }
         }
     }
 }
@@ -66,7 +68,12 @@ fn pick<'a>(
     Vec::new()
 }
 
-pub(super) fn scan_usb(shared: &Shared, api: &mut Option<HidApi>, known: &mut Speaks) -> Result<(), hidapi::HidError> {
+pub(super) fn scan_usb(
+    shared: &Arc<Shared>,
+    api: &mut Option<HidApi>,
+    known: &mut Speaks,
+    endpoints: &mut HashMap<CString, logitech::Endpoint>,
+) -> Result<(), hidapi::HidError> {
     let api = match api {
         Some(a) => {
             a.refresh_devices()?;
@@ -76,12 +83,15 @@ pub(super) fn scan_usb(shared: &Shared, api: &mut Option<HidApi>, known: &mut Sp
     };
     *shared.problem.lock().unwrap() = None;
 
+    known.retain(|path, _| api.device_list().any(|d| d.path() == path.as_c_str()));
+    logitech::scan(shared, api, endpoints, |d| speaks(api, known, catalog::by_slug(catalog::G502_X).unwrap(), d));
+
     let mut by_model: HashMap<(&'static str, u16), (&'static Model, Vec<&DeviceInfo>)> = HashMap::new();
     let mut unknown = HashSet::new();
     for d in api.device_list() {
         let (vid, pid) = (d.vendor_id(), d.product_id());
         let model = catalog::by_usb(vid, pid);
-        if let Some(m) = model {
+        if let Some(m) = model.filter(|m| !m.has_logitech_battery()) {
             by_model.entry((m.slug, pid)).or_insert_with(|| (m, Vec::new())).1.push(d);
         } else if !catalog::unmanaged_light(vid, pid).is_some_and(|rule| matches(&rule, d))
             && d.product_string().is_some_and(|n| n.to_lowercase().contains("hyperx"))
@@ -94,7 +104,6 @@ pub(super) fn scan_usb(shared: &Shared, api: &mut Option<HidApi>, known: &mut Sp
     unknown.sort_by(|a, b| a.name.cmp(&b.name));
     *shared.unrecognised.lock().unwrap() = unknown;
 
-    known.retain(|path, _| api.device_list().any(|d| d.path() == path.as_c_str()));
     let present: Vec<(&'static Model, CString)> = by_model
         .values()
         .flat_map(|(m, found)| pick(m, found, |d| speaks(api, known, m, d)).into_iter().map(|d| (*m, d.path().to_owned())))
@@ -105,7 +114,7 @@ pub(super) fn scan_usb(shared: &Shared, api: &mut Option<HidApi>, known: &mut Sp
     let gone: Vec<Arc<Device>> = {
         let mut devices = shared.devices.lock().unwrap();
         let keep = |d: &Arc<Device>| {
-            d.alive()
+            d.model.has_logitech_battery() || d.alive()
                 && !matches!(d.status().link, Link::Blocked(_))
                 && present.iter().any(|(_, p)| p.to_string_lossy() == d.path)
         };

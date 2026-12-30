@@ -50,6 +50,18 @@ fn session(io: &mut Fake, target: Target) -> Session<'_> {
 }
 
 #[test]
+fn a_busy_live_write_is_sent_only_once() {
+    let mut io = Fake::new([
+        exchange([0x10, 1, 0, 8, 0x80, 0x60, 0], [0x10, 1, 0, 8, 11, 0, 0]),
+        exchange([0x10, 1, 11, 8, 0, 0, 0], [0x10, 1, 11, 8, 139, 0, 0]),
+        exchange([0x10, 1, 11, 0x28, 2, 0, 0], [0x10, 1, 0xff, 11, 0x28, 8, 0]),
+    ]);
+    let error = session(&mut io, Target::ReceiverSlot(1)).set_report_rate(2).unwrap_err();
+    assert!(matches!(error, Error::Device(DeviceError::Feature(8))));
+    io.done();
+}
+
+#[test]
 fn reads_protocol_features_name_and_unified_battery() {
     let mut io = Fake::new([
         (

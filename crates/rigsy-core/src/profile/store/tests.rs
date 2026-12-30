@@ -1,6 +1,7 @@
 use super::*;
 use crate::{
     effects::{Effect, Layer},
+    profile::LivePointer,
     protocol::dart::{Repeat, Step},
 };
 
@@ -33,9 +34,17 @@ fn full() -> Profile {
             lighting: Some(lighting),
             onboard: Some(OnboardLighting::default()),
             pointer: Some(Pointer::default()),
+            live_pointer: None,
             buttons: Some(buttons),
             headset: Some(HeadsetPrefs { auto_off: Some(20), equalizer: Some(crate::protocol::headset::CURVES[2].1), ..Default::default() }),
             sound: None,
+        },
+    );
+    p.devices.insert(
+        crate::catalog::G502_X.into(),
+        DeviceConfig {
+            live_pointer: Some(LivePointer { dpi: Some(1250), interval_ms: Some(2) }),
+            ..Default::default()
         },
     );
     p

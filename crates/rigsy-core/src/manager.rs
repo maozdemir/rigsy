@@ -7,7 +7,7 @@ use std::{
     collections::{HashMap, HashSet},
     ffi::CString,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, Sender},
         Arc, Mutex, RwLock,
     },
@@ -20,7 +20,7 @@ use hidapi::{DeviceInfo, HidApi};
 use crate::{
     catalog::{self, Iface, Model},
     effects::Lighting,
-    profile::{DeviceConfig, HeadsetPrefs, Profile},
+    profile::{DeviceConfig, HeadsetPrefs, LivePointer, Profile},
     protocol::{
         dart::{self, Button, Macro, STAGES},
         headset::{self, Reading, Setting},
@@ -79,6 +79,7 @@ pub struct Status {
     /// DPI stages read back from the mouse's memory.
     pub stored_stages: Option<[(u16, Rgb); STAGES]>,
     pub active_stage: Option<u8>,
+    pub live_pointer: LivePointerStatus,
     /// Counts completed saves to on-board memory.
     pub saves: u32,
     /// The colours showing now, in layout order; empty while Rigsy is not
@@ -123,6 +124,7 @@ impl Status {
             battery_details: None,
             stored_stages: None,
             active_stage: None,
+            live_pointer: LivePointerStatus::default(),
             saves: 0,
             frame: Vec::new(),
         }
@@ -133,6 +135,7 @@ enum Cmd {
     Configure(Box<DeviceConfig>, Vec<Macro>),
     Headset(Setting),
     SaveOnboard,
+    RetryLivePointer(LivePointer),
     Stop,
 }
 
@@ -142,6 +145,7 @@ pub struct Device {
     pub id: String,
     pub model: &'static Model,
     pub simulated: bool,
+    name: Option<String>,
     path: String,
     status: Arc<RwLock<Status>>,
     tx: Mutex<Sender<Cmd>>,
@@ -149,6 +153,10 @@ pub struct Device {
 }
 
 impl Device {
+    pub fn name(&self) -> &str {
+        self.name.as_deref().unwrap_or(self.model.name)
+    }
+
     pub fn status(&self) -> Status {
         self.status.read().unwrap().clone()
     }
@@ -161,6 +169,13 @@ impl Device {
 
     pub fn set_headset(&self, s: Setting) {
         self.send(Cmd::Headset(s));
+    }
+
+    /// Send a value the user selected again after the live setting drifted.
+    pub fn retry_live_pointer(&self, values: LivePointer) {
+        if self.model.has_live_pointer() {
+            self.send(Cmd::RetryLivePointer(values));
+        }
     }
 
     /// Writes pointer, button and on-board lighting settings to the mouse.
@@ -204,6 +219,7 @@ impl Device {
             id,
             model,
             simulated,
+            name: None,
             path,
             status,
             tx: Mutex::new(tx),
@@ -234,6 +250,7 @@ struct Shared {
     problem: Mutex<Option<String>>,
     profile: Mutex<Profile>,
     scanned: AtomicBool,
+    pending_endpoints: AtomicUsize,
 }
 
 pub struct Manager {
@@ -250,11 +267,18 @@ impl Manager {
         let scanner = thread::spawn(move || {
             let mut api = None;
             let mut known = Speaks::new();
+            let mut endpoints = HashMap::new();
+            let mut demo = None;
             loop {
                 match source {
-                    Source::Demo => scan_demo(&s),
+                    Source::Demo => {
+                        scan_demo(&s);
+                        demo.get_or_insert_with(|| logitech::Endpoint::spawn(
+                            &s, "sim:g502".into(), Box::new(crate::sim::G502::default()), true,
+                        ));
+                    }
                     Source::Usb => {
-                        if let Err(e) = scan_usb(&s, &mut api, &mut known) {
+                        if let Err(e) = scan_usb(&s, &mut api, &mut known, &mut endpoints) {
                             *s.problem.lock().unwrap() = Some(e.to_string());
                         }
                     }
@@ -271,6 +295,7 @@ impl Manager {
     /// Whether the first scan has finished.
     pub fn ready(&self) -> bool {
         self.shared.scanned.load(Ordering::Acquire)
+            && self.shared.pending_endpoints.load(Ordering::Acquire) == 0
     }
 
     /// Waits for the first scan, and for devices to answer their first query.
@@ -279,7 +304,7 @@ impl Manager {
             thread::sleep(Duration::from_millis(10));
         }
         thread::sleep(Duration::from_millis(100));
-        let until = Instant::now() + Duration::from_millis(1200);
+        let until = Instant::now() + Duration::from_secs(3);
         let quiet = |d: &Arc<Device>| {
             let s = d.status();
             let wireless = d.model.is_headset() && d.model.protocol != Protocol::CloudIIIWired
@@ -350,10 +375,12 @@ fn add(shared: &Shared, model: &'static Model, path: String, link: Result<Box<dy
     devices.sort_by_key(|d| catalog::MODELS.iter().position(|m| m.slug == d.model.slug));
 }
 
+mod logitech;
 mod scan;
 mod worker;
 #[cfg(test)]
 mod tests;
 
+pub use logitech::LivePointerStatus;
 use scan::{scan_demo, scan_usb, Speaks};
 use worker::Worker;

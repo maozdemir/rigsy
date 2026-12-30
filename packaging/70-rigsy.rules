@@ -20,6 +20,9 @@ KERNEL=="hidraw*", ATTRS{idVendor}=="03f0", ATTRS{idProduct}=="038f", TAG+="uacc
 KERNEL=="hidraw*", ATTRS{idVendor}=="0951", ATTRS{idProduct}=="1711", TAG+="uaccess"
 KERNEL=="hidraw*", ATTRS{idVendor}=="03f0", ATTRS{idProduct}=="058f", TAG+="uaccess"
 
+# G502 X LIGHTSPEED
+KERNEL=="hidraw*", ATTRS{idVendor}=="046d", ATTRS{idProduct}=="c098", TAG+="uaccess"
+
 # Pulsefire Dart
 KERNEL=="hidraw*", ATTRS{idVendor}=="0951", ATTRS{idProduct}=="16e2", TAG+="uaccess"
 KERNEL=="hidraw*", ATTRS{idVendor}=="03f0", ATTRS{idProduct}=="088e", TAG+="uaccess"
@@ -125,3 +128,6 @@ KERNEL=="hidraw*", ATTRS{idVendor}=="0951", ATTRS{idProduct}=="1741", TAG+="uacc
 
 # Fury Ultra
 KERNEL=="hidraw*", ATTRS{idVendor}=="0951", ATTRS{idProduct}=="1705", TAG+="uaccess"
+
+# Logitech LIGHTSPEED receiver
+KERNEL=="hidraw*", ATTRS{idVendor}=="046d", ATTRS{idProduct}=="c547", TAG+="uaccess"

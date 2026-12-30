@@ -5,7 +5,9 @@ mod frame;
 mod session;
 
 pub use commands::{Battery, Dpi, DpiList, DpiValue, Feature, FeatureIndex, Version};
-pub use frame::{DeviceError, Reply, ReportSize, Request, RequestError};
+pub use frame::{DeviceError, ReportSize, RequestError};
+use frame::{Reply, Request};
+pub(crate) use session::Cache;
 pub use session::{Error, Options, Session, Target};
 
 #[cfg(test)]

@@ -9,13 +9,13 @@ impl App {
             mark(ui.painter(), r, ACCENT);
             ui.heading("Rigsy");
         });
-        ui.label(soft("Unofficial control app for HyperX devices").small());
+        ui.label(soft("Unofficial control app for HyperX and Logitech devices").small());
         ui.add_space(12.0);
 
         for d in devices {
             let st = d.status();
             let on = matches!(self.view, View::Device) && self.device.as_ref() == Some(&d.id);
-            let r = rail_row(ui, on, d.model.name, |p, r, ink| {
+            let r = rail_row(ui, on, d.name(), |p, r, ink| {
                 stage::glyph(p, r, d.model.layout().body, ink);
             }, &rail_state(&st));
             if let Some(b) = st.battery.filter(|_| st.link == Link::Ready) {
@@ -111,7 +111,7 @@ impl App {
         ui.painter().rect_filled(area, 0.0, STAGE);
         let p = ui.painter().clone();
         let head = egui::FontId::new(20.0, semibold());
-        let name = p.text(area.min + vec2(22.0, 16.0), Align2::LEFT_TOP, d.model.name, head, STAGE_TEXT);
+        let name = p.text(area.min + vec2(22.0, 16.0), Align2::LEFT_TOP, d.name(), head, STAGE_TEXT);
         let line = stage_line(d, &st, &config, self.tab);
         p.text(pos2(name.max.x + 14.0, name.max.y - 3.0), Align2::LEFT_BOTTOM, line,
             egui::FontId::proportional(15.0), STAGE_SOFT);
@@ -137,8 +137,13 @@ impl App {
             self.light.touch(&mut config, t, extend);
         }
 
-        if !d.model.tested {
+        if d.model.has_live_pointer() {
+            ui.label(soft("Tested on real hardware for reading only"));
+        } else if !d.model.tested {
             ui.label(soft("Not tested on real hardware"));
+        }
+        if d.model.has_logitech_battery() && !d.simulated && self.running.ghub() {
+            ui.label(soft("G HUB is running"));
         }
         if st.audio_write_locked && matches!(st.link, Link::Failed(_)) {
             if let Some(warning) = st.audio_warning {
@@ -168,6 +173,7 @@ impl App {
         let y = ui.cursor().min.y - 8.0;
         ui.painter().hline(area.x_range(), y, Stroke::new(1.0, LINE));
 
+        let profile_name = self.list[self.current].name.as_str();
         let mut macros = self.list[self.current].macros.clone();
         let mut edit = None;
         egui::ScrollArea::vertical().id_salt(self.tab as u8).auto_shrink(false).show(ui, |ui| {
@@ -175,6 +181,12 @@ impl App {
                 ui.set_width(ui.available_width());
                 match self.tab {
                     Tab::Lighting => lighting::show(ui, &mut self.light, &mut config, d.model.layout()),
+                    Tab::Sensitivity if d.model.has_live_pointer() => {
+                        live_pointer::show(ui, &mut config, d, &st, profile_name);
+                    }
+                    Tab::Battery => {
+                        ui.label(title(rail_state(&st)));
+                    }
                     Tab::Sensitivity => {
                         pointer::sensitivity(ui, &mut config, &st, d.model.slug.contains("wireless"))
                     }
@@ -234,7 +246,7 @@ impl App {
                 ui.label(title("Looking for devices…"));
                 return;
             }
-            ui.heading("Plug in a HyperX device");
+            ui.heading("Plug in a HyperX or Logitech device");
             ui.label(soft("Keyboards, mice, headsets, microphones and lit mouse mats appear here within a few seconds. Run \"rigsy models\" to see every supported one."));
             ui.add_space(6.0);
             ui.label(soft("To look around without hardware, start it like this:"));
@@ -295,6 +307,10 @@ fn stage_line(d: &Device, st: &Status, c: &DeviceConfig, tab: Tab) -> String {
             Some(curve) => curve_name(&curve).into(),
             None => "The headset's own curve".into(),
         },
+        Tab::Battery => rail_state(st),
+        Tab::Sensitivity if d.model.has_live_pointer() => {
+            st.live_pointer.dpi.map_or_else(|| rail_state(st), |dpi| format!("{dpi} DPI"))
+        }
         Tab::Sensitivity => match &c.pointer {
             Some(p) => {
                 let i = st.active_stage.map_or(p.active_stage, usize::from).min(p.stages.len() - 1);

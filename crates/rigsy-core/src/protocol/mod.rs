@@ -57,6 +57,7 @@ pub enum Protocol {
     LegacyMouse,
     Microphone,
     Dart,
+    Hidpp,
     CloudII,
     CloudIII,
     CloudIIIWired,
@@ -73,6 +74,7 @@ impl Protocol {
     /// several collections and only one of them takes commands.
     pub fn command_report(self) -> Option<u8> {
         match self {
+            Protocol::Hidpp => Some(0x11),
             Protocol::CloudII => Some(0x06),
             Protocol::CloudIII => Some(0x66),
             Protocol::CloudIIIS | Protocol::Stinger3 => Some(0x0c),
@@ -90,6 +92,7 @@ impl Protocol {
         !matches!(
             self,
             Protocol::Dart
+                | Protocol::Hidpp
                 | Protocol::CloudII
                 | Protocol::CloudIII
                 | Protocol::CloudIIIWired

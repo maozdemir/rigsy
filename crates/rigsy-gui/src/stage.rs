@@ -47,6 +47,7 @@ impl Stage<'_> {
                 let case = Rect::from_min_size(origin, size).expand(unit * 0.22);
                 p.rect(case, unit * 0.2, STAGE_BODY, Stroke::new(1.0, STAGE_LINE), StrokeKind::Inside);
             }
+            Body::Mouse if self.layout.leds.is_empty() => plain_mouse(&p, &at, unit),
             Body::Mouse => mouse(&p, &at, unit, self.button),
             Body::Mat => {
                 let r = Rect::from_min_size(origin, size);
@@ -223,6 +224,25 @@ fn shell(at: &impl Fn(f32, f32) -> Pos2, grow: f32) -> Vec<Pos2> {
             at(3.0 + x, 5.0 + y)
         })
         .collect()
+}
+
+fn plain_mouse(p: &Painter, at: &impl Fn(f32, f32) -> Pos2, unit: f32) {
+    let line = Stroke::new(1.2, STAGE_LINE);
+    let outline = [
+        (0.7, 1.0), (2.4, 0.45), (5.1, 0.7), (5.6, 2.4), (5.8, 5.7), (5.5, 8.4),
+        (4.7, 10.1), (3.0, 10.65), (1.45, 10.1), (0.75, 8.85), (0.45, 4.25), (0.45, 2.55),
+    ];
+    let rest = [(0.55, 5.8), (1.2, 6.6), (1.5, 9.2), (0.15, 8.9), (0.15, 8.0)];
+    poly(p, rest.map(|(x, y)| at(x, y)).to_vec(), STAGE_KEY, line);
+    poly(p, outline.map(|(x, y)| at(x, y)).to_vec(), STAGE_BODY, line);
+    p.line_segment([at(3.15, 0.55), at(3.15, 4.1)], line);
+    p.line_segment([at(0.55, 4.1), at(5.7, 4.1)], line);
+    let wheel = Rect::from_min_max(at(2.82, 1.35), at(3.47, 3.0));
+    p.rect(wheel, unit * 0.28, STAGE_KEY, line, StrokeKind::Inside);
+    for y in [4.7, 5.65] {
+        let side = Rect::from_min_size(at(0.38, y), vec2(0.73, 0.65) * unit);
+        p.rect(side, unit * 0.18, STAGE_KEY, line, StrokeKind::Inside);
+    }
 }
 
 fn mouse(p: &Painter, at: &impl Fn(f32, f32) -> Pos2, unit: f32, lit: Option<Button>) {

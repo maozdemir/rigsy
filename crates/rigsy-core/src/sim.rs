@@ -3,6 +3,9 @@
 //! A simulated device sits behind the same [`Transport`] trait as real ones and
 //! speaks the same bytes, so everything above it runs unchanged.
 
+mod logitech;
+pub(crate) use logitech::G502;
+
 use std::{
     collections::VecDeque,
     sync::{
@@ -22,7 +25,7 @@ pub const DEMO_MODELS: &[&str] = &[
     "cloud-alpha-wireless", "cloud-iii-s-wireless", "quadcast-s",
     "cloud-iii-wireless", "cloud-stinger-3-wireless", "cloud-stinger-3-wireless-xbox",
     "cloud-stinger-3-wireless-ps", "cloud-iii", "cloud-alpha-2-wireless", "cloud-flight-2", "cloudx-flight-2",
-    "solocast-2", "solocast-2-pro", "flipcast", "quadcast-2-s",
+    "solocast-2", "solocast-2-pro", "flipcast", "quadcast-2-s", crate::catalog::G502_X,
 ];
 
 pub struct Sim {

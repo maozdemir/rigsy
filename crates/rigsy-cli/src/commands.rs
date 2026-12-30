@@ -1,5 +1,7 @@
 use super::*;
 
+mod live_pointer;
+
 pub(super) fn activate(store: &Store, p: &Profile) -> Result<()> {
     let mut s = store.settings();
     s.active = p.name.clone();
@@ -55,7 +57,14 @@ pub(super) fn list(m: &Manager) {
             Link::Blocked(e) => format!("no access ({e})"),
             Link::Failed(e) => format!("stopped responding ({e})"),
         };
-        say!("{:<24} {:<26} {state}", d.id, d.model.name);
+        let note = if d.model.has_live_pointer() {
+            " (Tested on real hardware for reading only)"
+        } else if d.model.has_logitech_battery() {
+            " (Not tested on real hardware)"
+        } else {
+            ""
+        };
+        say!("{:<24} {:<26} {state}{note}", d.id, d.name());
     }
     if devices.iter().any(|d| matches!(d.status().link, Link::Blocked(_))) {
         eprintln!("{}", access_hint().trim_start());
@@ -109,7 +118,9 @@ pub(super) fn models() {
             }
             _ => {}
         }
-        if !m.tested {
+        if m.has_live_pointer() {
+            can.push("battery, live DPI, polling rate (tested on real hardware for reading only)".into());
+        } else if !m.tested {
             can.push("Not tested on real hardware".into());
         }
         say!("{:<24} {:<26} {}", m.slug, m.name, can.join(", "));
@@ -123,7 +134,7 @@ pub(super) fn battery(m: &Manager) {
         if let Some(b) = s.battery {
             any = true;
             let plug = if s.charging == Some(true) { ", charging" } else { "" };
-            say!("{:<26} {b}%{plug}", d.model.name);
+            say!("{:<26} {b}%{plug}", d.name());
         }
     }
     if !any {
@@ -200,6 +211,9 @@ pub(super) fn light(m: &Manager, store: &Store, a: LightArgs) -> Result<()> {
 
 pub(super) fn pointer(m: &Manager, store: &Store, a: PointerArgs) -> Result<()> {
     let d = find(m, &a.device)?;
+    if d.model.has_live_pointer() {
+        return live_pointer::command(m, store, &d, a);
+    }
     if !d.model.has_pointer_settings() {
         bail!("DPI and polling rate cannot be changed on {}", d.model.name);
     }

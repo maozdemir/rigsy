@@ -2,6 +2,7 @@
 
 mod audio;
 mod lighting;
+mod live_pointer;
 mod pictures;
 mod pointer;
 mod profiles;
@@ -178,6 +179,7 @@ enum Tab {
     Memory,
     Audio,
     Equaliser,
+    Battery,
 }
 
 impl Tab {
@@ -185,6 +187,11 @@ impl Tab {
         let mut t = Vec::new();
         if d.model.has_lights() {
             t.push((Tab::Lighting, "Lighting"));
+        }
+        if d.model.has_live_pointer() {
+            t.push((Tab::Sensitivity, "Sensitivity"));
+        } else if d.model.has_logitech_battery() {
+            t.push((Tab::Battery, "Battery"));
         }
         if d.model.has_pointer_settings() {
             t.extend([
@@ -217,6 +224,10 @@ struct Running {
 }
 
 impl Running {
+    fn ghub(&self) -> bool {
+        self.names.lock().unwrap().iter().any(|name| matches!(name.as_str(), "lghub.exe" | "lghub_agent.exe"))
+    }
+
     fn start() -> Self {
         let r = Running { names: Arc::default(), wanted: Arc::default() };
         let (names, wanted) = (r.names.clone(), r.wanted.clone());

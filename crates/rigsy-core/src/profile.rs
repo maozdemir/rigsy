@@ -253,6 +253,12 @@ pub(crate) fn eq_active(gains: [f32; 10]) -> bool {
     gains.iter().any(|&gain| gain != 0.0)
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LivePointer {
+    pub dpi: Option<u16>,
+    pub interval_ms: Option<u8>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct DeviceConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -261,6 +267,8 @@ pub struct DeviceConfig {
     pub onboard: Option<OnboardLighting>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pointer: Option<Pointer>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_pointer: Option<LivePointer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub buttons: Option<Buttons>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
