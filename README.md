@@ -1,11 +1,13 @@
-# Halyard
+# Rigsy
 
 An unofficial control app for HyperX keyboards, mice, headsets and microphones,
 written in Rust from the USB layer to the interface.
 
+Rigsy was called Halyard up to 0.3.0.
+
 ![Painting keys on a simulated Alloy Origins](docs/screenshot.png)
 
-Halyard is an independent project. It is not made, endorsed or supported by
+Rigsy is an independent project. It is not made, endorsed or supported by
 HyperX or HP. HyperX and the product names are trademarks of their owners and
 are used here only to say which hardware works.
 
@@ -38,17 +40,17 @@ What works depends on the model:
 | Cloud Flight | Battery |
 | QuadCast S, DuoCast, Pulsefire Mat RGB, Fury Ultra | Lighting |
 
-`halyard models` prints the same list. Keyboard remapping and firmware updates
+`rigsy models` prints the same list. Keyboard remapping and firmware updates
 are unavailable.
 
 ## Sound engine on Windows
 
 The Cloud III S Wireless headset can use the optional sound engine for
 surround, EQ, bass and microphone clean-up. It needs NGENUITY installed with
-its virtual audio driver. Keep NGENUITY closed while Halyard uses the engine.
-Halyard starts the installed engine as needed. If the headset is disconnected,
-Halyard waits for it to return. If NGENUITY is using the engine, close NGENUITY
-and Halyard will try again. Playback can run while mic clean-up waits for the
+its virtual audio driver. Keep NGENUITY closed while Rigsy uses the engine.
+Rigsy starts the installed engine as needed. If the headset is disconnected,
+Rigsy waits for it to return. If NGENUITY is using the engine, close NGENUITY
+and Rigsy will try again. Playback can run while mic clean-up waits for the
 headset microphone. No HP software, drivers or assets are included.
 
 Missing sound settings use neutral defaults. Switching to a profile without
@@ -56,28 +58,28 @@ sound settings turns processing off. A refused setting is shown in the Sound
 engine section while other processing continues.
 
 Windows switches its default output to **NGENUITY - 8 Channel Spatial** while
-the engine runs. Halyard switches it back afterwards. Set apps with their own
+the engine runs. Rigsy switches it back afterwards. Set apps with their own
 output choice to use it too.
 
 With mic clean-up on, Windows switches its default microphone to
-**NGENUITY - Microphone** while the engine runs. Halyard switches it back
+**NGENUITY - Microphone** while the engine runs. Rigsy switches it back
 afterwards. Select it in apps with their own microphone choice. It may appear
 as **NGENUITY - Microphone Mix**.
 
-If Halyard was ended abruptly and you lose sound or microphone input, open
-Halyard again or select the headset in Windows sound settings.
+If Rigsy was ended abruptly and you lose sound or microphone input, open
+Rigsy again or select the headset in Windows sound settings.
 
-`halyard sound` checks engine availability. `halyard sound surround on` saves
-the setting to your active profile. Keep the Halyard window or `halyard run`
+`rigsy sound` checks engine availability. `rigsy sound surround on` saves
+the setting to your active profile. Keep the Rigsy window or `rigsy run`
 open to apply sound processing.
 
-The headset's own equaliser is separate: Halyard sends it over USB, without
+The headset's own equaliser is separate: Rigsy sends it over USB, without
 NGENUITY. If both equalisers are on, they add up.
 
 ## Try it without hardware
 
 ```bash
-cargo run --release -p halyard-gui -- --demo
+cargo run --release -p rigsy-gui -- --demo
 ```
 
 Demo profiles are kept apart from real ones.
@@ -86,14 +88,14 @@ Demo profiles are kept apart from real ones.
 
 ### Windows
 
-Download the `.msi` from the [latest release](https://github.com/maozdemir/halyard/releases/latest)
-and open it. It adds Halyard to the Start menu and the `halyard` command to
+Download the `.msi` from the [latest release](https://github.com/maozdemir/rigsy/releases/latest)
+and open it. It adds Rigsy to the Start menu and the `rigsy` command to
 PATH; a newer installer replaces the old version and keeps your profiles.
 
 The installer isn't code-signed, so Windows SmartScreen may warn about an
 unknown publisher.
 
-Close NGENUITY before starting Halyard: two programs driving one device will
+Close NGENUITY before starting Rigsy: two programs driving one device will
 fight over it.
 
 ### From source
@@ -101,7 +103,7 @@ fight over it.
 You need a current stable Rust toolchain.
 
 ```bash
-cargo install --path crates/halyard-gui && cargo install --path crates/halyard-cli
+cargo install --path crates/rigsy-gui && cargo install --path crates/rigsy-cli
 ```
 
 ### Linux
@@ -109,25 +111,27 @@ cargo install --path crates/halyard-gui && cargo install --path crates/halyard-c
 The window needs OpenGL and, on X11, `libxkbcommon-x11` (package
 `libxkbcommon-x11-0` on Debian and Ubuntu).
 
+If you're upgrading, remove the old `/etc/udev/rules.d/70-halyard.rules` file.
+
 Linux reserves USB devices for root by default. Run this once, then unplug your
 devices and plug them back in:
 
 ```bash
-halyard udev-rules | sudo tee /etc/udev/rules.d/70-halyard.rules && sudo udevadm control --reload
+rigsy udev-rules | sudo tee /etc/udev/rules.d/70-rigsy.rules && sudo udevadm control --reload
 ```
 
 ## Command line
 
 ```bash
-halyard list
+rigsy list
 ```
 
 ```bash
-halyard light --help
+rigsy light --help
 ```
 
 ```bash
-halyard run --follow-apps
+rigsy run --follow-apps
 ```
 
 `run` keeps the active profile applied without a window, for example as a login
@@ -143,9 +147,9 @@ until it loses power unless you save them under **On-board memory**.
 
 | Crate | Contents |
 | --- | --- |
-| `halyard-core` | Protocols, effects, profiles, device threads, simulator |
-| `halyard-cli` | The `halyard` command |
-| `halyard-gui` | The window, drawn with egui |
+| `rigsy-core` | Protocols, effects, profiles, device threads, simulator |
+| `rigsy-cli` | The `rigsy` command |
+| `rigsy-gui` | The window, drawn with egui |
 
 [docs/PROTOCOLS.md](docs/PROTOCOLS.md) describes the USB messages and where the
 knowledge came from. Run the tests with:
@@ -172,4 +176,4 @@ branches build the installer without releasing it.
 ## Licence
 
 MIT, see [LICENSE](LICENSE). The bundled Barlow fonts are under the SIL Open
-Font License, see `crates/halyard-gui/assets/fonts/OFL.txt`.
+Font License, see `crates/rigsy-gui/assets/fonts/OFL.txt`.

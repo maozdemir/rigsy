@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Needs Version (x.y.z) and Bin (folder with the built programs). Paths are
+     relative to the repository root. See .github/workflows/release.yml. -->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <!-- UpgradeCode ties releases together: changing it would leave old versions
+       installed beside new ones. -->
+  <Product Id="*" Name="Rigsy" Language="1033" Version="$(var.Version)"
+           Manufacturer="Rigsy contributors" UpgradeCode="5B0B9C5E-6C1B-4B43-9E0D-2E6B8B7D1F34">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perMachine"
+             Description="Unofficial control app for HyperX devices" />
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Rigsy is already installed." />
+    <Media Id="1" Cabinet="rigsy.cab" EmbedCab="yes" />
+
+    <Icon Id="Rigsy.ico" SourceFile="packaging/windows/rigsy.ico" />
+    <Property Id="ARPPRODUCTICON" Value="Rigsy.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/maozdemir/rigsy" />
+    <Property Id="WIXUI_INSTALLDIR" Value="INSTALLDIR" />
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramFiles64Folder">
+        <Directory Id="INSTALLDIR" Name="Rigsy">
+          <Component Id="App" Guid="4AA7D1EA-CAC8-478E-A7AA-F111EB1FD8DD" Win64="yes">
+            <File Id="AppExe" Source="$(var.Bin)/rigsy-gui.exe" KeyPath="yes">
+              <Shortcut Id="StartMenu" Directory="ProgramMenuFolder" Name="Rigsy"
+                        Description="Unofficial control app for HyperX devices"
+                        WorkingDirectory="INSTALLDIR" Icon="Rigsy.ico" Advertise="yes" />
+            </File>
+          </Component>
+          <Component Id="Cli" Guid="347E4CE4-D3C0-4188-844D-A2AA83EEC3E9" Win64="yes">
+            <File Id="CliExe" Source="$(var.Bin)/rigsy.exe" KeyPath="yes" />
+            <Environment Id="Path" Name="PATH" Value="[INSTALLDIR]" Action="set" Part="last"
+                         Permanent="no" System="yes" />
+          </Component>
+          <Component Id="Notices" Guid="AAA5D2B9-4EAE-432F-BF2C-83FFA77D15AB" Win64="yes">
+            <File Id="Licence" Name="LICENSE.txt" Source="LICENSE" KeyPath="yes" />
+            <File Id="FontLicence" Name="FONT-LICENSE.txt" Source="crates/rigsy-gui/assets/fonts/OFL.txt" />
+          </Component>
+        </Directory>
+      </Directory>
+      <Directory Id="ProgramMenuFolder" />
+    </Directory>
+
+    <Feature Id="Main" Title="Rigsy" Level="1">
+      <ComponentRef Id="App" />
+      <ComponentRef Id="Cli" />
+      <ComponentRef Id="Notices" />
+    </Feature>
+
+    <UIRef Id="WixUI_InstallDir" />
+    <WixVariable Id="WixUILicenseRtf" Value="packaging/windows/license.rtf" />
+  </Product>
+</Wix>

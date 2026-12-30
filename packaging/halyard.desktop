@@ -1,8 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=Halyard
-Comment=Unofficial control app for HyperX devices
-Exec=halyard-gui
-Icon=input-gaming
-Terminal=false
-Categories=Settings;HardwareSettings;

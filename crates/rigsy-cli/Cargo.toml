@@ -1,0 +1,16 @@
+[package]
+name = "rigsy-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Command-line control for HyperX peripherals (unofficial)"
+
+[[bin]]
+name = "rigsy"
+path = "src/main.rs"
+
+[dependencies]
+rigsy-core.workspace = true
+anyhow.workspace = true
+clap = { version = "4.6", features = ["derive"] }
+ctrlc = "3"

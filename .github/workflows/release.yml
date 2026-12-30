@@ -61,35 +61,83 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           & "$env:WIX\bin\candle.exe" -nologo -arch x64 "-dVersion=$env:VERSION" -dBin=target/release `
-            -out halyard.wixobj packaging/windows/halyard.wxs
+            -out rigsy.wixobj packaging/windows/rigsy.wxs
           & "$env:WIX\bin\light.exe" -nologo -ext WixUIExtension -spdb `
-            -out "halyard-$env:VERSION-x64.msi" halyard.wixobj
+            -out "rigsy-$env:VERSION-x64.msi" rigsy.wixobj
+      - name: Upgrade from v0.3.0
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $oldAsset = "halyard-0.3.0-x64.msi"
+          gh release download v0.3.0 --repo $env:GITHUB_REPOSITORY --pattern $oldAsset
+          $oldMsi = (Resolve-Path $oldAsset).Path
+          $newMsi = (Resolve-Path "rigsy-$env:VERSION-x64.msi").Path
+          $oldDir = "$env:ProgramFiles\Halyard"
+          $newDir = "$env:ProgramFiles\Rigsy"
+          $menu = "$env:ProgramData\Microsoft\Windows\Start Menu\Programs"
+          $oldShortcut = Join-Path $menu "Halyard.lnk"
+          $newShortcut = Join-Path $menu "Rigsy.lnk"
+          function Invoke-Msi($action, $msi, $log) {
+            $p = Start-Process msiexec -Wait -PassThru -ArgumentList $action, "`"$msi`"", "/qn", "/l*v", $log
+            if ($p.ExitCode) { Get-Content $log -Tail 60; throw "msiexec $action failed: $($p.ExitCode)" }
+          }
+          function Get-MachinePath {
+            [Environment]::GetEnvironmentVariable("PATH", "Machine").Split(";") |
+              ForEach-Object { $_.Trim().TrimEnd('\') }
+          }
+          function Get-AppUninstallEntries {
+            Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*",
+              "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*" |
+              Where-Object { $_.DisplayName -in @("Halyard", "Rigsy") }
+          }
+          Invoke-Msi "/i" $oldMsi "msi-old-install.log"
+          if (!(Test-Path "$oldDir\halyard.exe") -or !(Test-Path $oldShortcut) -or
+              (Get-MachinePath) -notcontains $oldDir) { throw "v0.3.0 install is incomplete" }
+          Invoke-Msi "/i" $newMsi "msi-upgrade.log"
+          if (Test-Path $oldDir) { throw "Old install folder remains" }
+          if (Test-Path $oldShortcut) { throw "Old Start menu shortcut remains" }
+          $path = Get-MachinePath
+          if ($path -contains $oldDir -or @($path -eq $newDir).Count -ne 1) { throw "Wrong PATH entries after upgrade" }
+          foreach ($file in @("rigsy.exe", "rigsy-gui.exe", "LICENSE.txt", "FONT-LICENSE.txt")) {
+            if (!(Test-Path "$newDir\$file" -PathType Leaf)) { throw "Missing installed file $file" }
+          }
+          if (!(Test-Path $newShortcut -PathType Leaf)) { throw "Missing Rigsy Start menu shortcut" }
+          $entries = @(Get-AppUninstallEntries)
+          if ($entries.Count -ne 1 -or $entries[0].DisplayName -ne "Rigsy" -or
+              $entries[0].DisplayVersion -ne $env:VERSION) { throw "Expected one Rigsy uninstall entry" }
+          Invoke-Msi "/x" $newMsi "msi-upgrade-uninstall.log"
+          if ((Test-Path $newDir) -or (Test-Path $newShortcut) -or
+              (Get-MachinePath) -contains $newDir -or @(Get-AppUninstallEntries).Count) {
+            throw "Rigsy was not fully removed"
+          }
       - name: Install it, run it, remove it
         shell: pwsh
         run: |
-          $msi = Resolve-Path "halyard-$env:VERSION-x64.msi"
-          $dir = "$env:ProgramFiles\Halyard"
+          $msi = Resolve-Path "rigsy-$env:VERSION-x64.msi"
+          $dir = "$env:ProgramFiles\Rigsy"
           function Invoke-Msi($action) {
             $p = Start-Process msiexec -Wait -PassThru -ArgumentList $action, "`"$msi`"", "/qn", "/l*v", "msi.log"
             if ($p.ExitCode) { Get-Content msi.log -Tail 60; throw "msiexec $action failed: $($p.ExitCode)" }
           }
           Invoke-Msi "/i"
-          $got = & "$dir\halyard.exe" --version
-          if ($got -ne "halyard $env:VERSION") { throw "installed version is '$got'" }
-          & "$dir\halyard.exe" --demo list
-          if ($LASTEXITCODE) { throw "halyard list failed" }
-          $icon = "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Halyard.lnk"
+          $got = & "$dir\rigsy.exe" --version
+          if ($got -ne "rigsy $env:VERSION") { throw "installed version is '$got'" }
+          & "$dir\rigsy.exe" --demo list
+          if ($LASTEXITCODE) { throw "rigsy list failed" }
+          $icon = "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Rigsy.lnk"
           if (-not (Test-Path $icon)) { throw "no Start menu entry" }
           $path = [Environment]::GetEnvironmentVariable("PATH", "Machine")
-          if ($path -notlike "*\Halyard\*") { throw "not on PATH" }
+          if ($path -notlike "*\Rigsy\*") { throw "not on PATH" }
           Invoke-Msi "/x"
           if (Test-Path $dir) { throw "files left behind after uninstalling" }
           $path = [Environment]::GetEnvironmentVariable("PATH", "Machine")
-          if ($path -like "*\Halyard\*") { throw "PATH entry left behind after uninstalling" }
+          if ($path -like "*\Rigsy\*") { throw "PATH entry left behind after uninstalling" }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-installer
-          path: halyard-*-x64.msi
+          path: rigsy-*-x64.msi
           if-no-files-found: error
 
   publish:
@@ -109,7 +157,7 @@ jobs:
           name: windows-installer
       - run: |
           if gh release view "$TAG" > /dev/null 2>&1; then
-            gh release upload "$TAG" halyard-*-x64.msi --clobber
+            gh release upload "$TAG" rigsy-*-x64.msi --clobber
           else
-            gh release create "$TAG" halyard-*-x64.msi --target "$GITHUB_SHA" --title "Halyard ${TAG#v}" --generate-notes
+            gh release create "$TAG" rigsy-*-x64.msi --target "$GITHUB_SHA" --title "Rigsy ${TAG#v}" --generate-notes
           fi

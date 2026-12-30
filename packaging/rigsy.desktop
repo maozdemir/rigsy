@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Rigsy
+Comment=Unofficial control app for HyperX devices
+Exec=rigsy-gui
+Icon=input-gaming
+Terminal=false
+Categories=Settings;HardwareSettings;

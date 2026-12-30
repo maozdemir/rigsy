@@ -1,15 +1,15 @@
 # Protocols
 
-The USB HID messages Halyard sends and reads. Numbers are hexadecimal unless
+The USB HID messages Rigsy sends and reads. Numbers are hexadecimal unless
 marked otherwise. "Report" offsets include the report ID at byte 0; "message"
 offsets start after it.
 
 ## Sources
 
-Halyard's code is its own. The facts below came from:
+Rigsy's code is its own. The facts below came from:
 
 - [hyperx_pulsefire_dart_reverse_engineering](https://github.com/santeri3700/hyperx_pulsefire_dart_reverse_engineering)
-  (CC0): Pulsefire Dart messages and USB captures. Tests compare Halyard's
+  (CC0): Pulsefire Dart messages and USB captures. Tests compare Rigsy's
   output with those captures.
 - [OpenRGB](https://gitlab.com/CalcProgrammer1/OpenRGB) (GPL-2.0): USB IDs,
   lighting packet layouts and LED order. No code was copied.
@@ -69,7 +69,7 @@ Each event is a snapshot of what is held down, followed by a delay in units of
 ## Headsets
 
 Windows gives every HID collection its own path, and a report sent to the wrong
-one is refused. Halyard reads the report descriptors and opens the collection
+one is refused. Rigsy reads the report descriptors and opens the collection
 that declares the command report (the first byte of each request below).
 
 The Cloud III S answers with `0C … cmd value` and announces changes made on the
@@ -77,7 +77,7 @@ headset with `0D 00 00 00 kind value`.
 
 Its equaliser takes one band per message: `band hi lo`, where bands 0 to 9 are
 32 Hz to 16 kHz in octaves and `hi lo` is the gain in hundredths of a decibel,
-signed; Halyard stays within 8 dB either way, as NGENUITY does. The headset doesn't report its curve, so Halyard
+signed; Rigsy stays within 8 dB either way, as NGENUITY does. The headset doesn't report its curve, so Rigsy
 sends the whole curve when it takes over and again whenever the headset wakes.
 
 | Family | Request | Settings (decimal) |
@@ -86,7 +86,7 @@ sends the whole curve when it takes over and again whenever the headset wakes.
 | Cloud III Wireless | `66 cmd value` | 1 sidetone, 2 auto-off, 3 mute, 5 sidetone volume |
 | Cloud III S Wireless | `0C 02 03 q 00 cmd value`; `q` is 1 to ask, 0 to set | 1 mute, 11 voice prompts, 13 sidetone, 74 auto-off (seconds, two bytes, high first), 95 equaliser |
 | Cloud Alpha Wireless | `21 BB cmd value` | 16 sidetone, 17 sidetone volume, 18 auto-off, 19 voice prompts, 21 mute |
-| Cloud Flight | `21 FF 05` | none; replies with cell voltage, which Halyard converts to a percentage |
+| Cloud Flight | `21 FF 05` | none; replies with cell voltage, which Rigsy converts to a percentage |
 
 ## Windows sound engine
 
@@ -98,25 +98,25 @@ tagged payload. Start, playback mode and device assignment can take up to
 15 seconds. Other requests normally have a two-second deadline.
 Published messages start with the topic `0D 01 00`.
 
-The engine starts in microphone-only mode. Halyard enables playback and
+The engine starts in microphone-only mode. Rigsy enables playback and
 assigns the Windows friendly names of the physical headset output and, when
 needed, its microphone.
 
 Windows switches its default output to **NGENUITY - 8 Channel Spatial** while
-the engine runs. Halyard switches it back afterwards. Set apps with their own
+the engine runs. Rigsy switches it back afterwards. Set apps with their own
 output choice to use it too.
 
 With mic clean-up on, Windows switches its default microphone to
-**NGENUITY - Microphone** while the engine runs. Halyard switches it back
+**NGENUITY - Microphone** while the engine runs. Rigsy switches it back
 afterwards. Select it in apps with their own microphone choice.
 
-Halyard sends the active profile's complete effective settings at startup,
+Rigsy sends the active profile's complete effective settings at startup,
 including neutral defaults for omitted fields. It refreshes endpoint names
 while running, waits for a missing headset, and resumes microphone processing
 when capture returns. A rejected setting is reported separately from a
 transport failure. A transport failure allows up to three retries with backoff,
 and a healthy minute restores the retry budget.
 
-Halyard checks periodically for another owner and waits for that owner to
+Rigsy checks periodically for another owner and waits for that owner to
 release the engine. It also keeps its own process alive briefly after settings
 return to neutral so a slider crossing zero can reuse the connection.

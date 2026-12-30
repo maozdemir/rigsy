@@ -1389,42 +1389,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "halyard-cli"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "clap",
- "ctrlc",
- "halyard-core",
-]
-
-[[package]]
-name = "halyard-core"
-version = "0.1.0"
-dependencies = [
- "directories",
- "flatbuffers",
- "hidapi",
- "serde",
- "sysinfo",
- "tempfile",
- "thiserror 2.0.27",
- "toml",
- "windows",
-]
-
-[[package]]
-name = "halyard-gui"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "eframe",
- "halyard-core",
- "rfd",
- "winresource",
-]
-
-[[package]]
 name = "harfrust"
 version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2594,6 +2558,42 @@ dependencies = [
  "wasm-bindgen-futures",
  "web-sys",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "rigsy-cli"
+version = "0.3.1"
+dependencies = [
+ "anyhow",
+ "clap",
+ "ctrlc",
+ "rigsy-core",
+]
+
+[[package]]
+name = "rigsy-core"
+version = "0.3.1"
+dependencies = [
+ "directories",
+ "flatbuffers",
+ "hidapi",
+ "serde",
+ "sysinfo",
+ "tempfile",
+ "thiserror 2.0.27",
+ "toml",
+ "windows",
+]
+
+[[package]]
+name = "rigsy-gui"
+version = "0.3.1"
+dependencies = [
+ "anyhow",
+ "eframe",
+ "rfd",
+ "rigsy-core",
+ "winresource",
 ]
 
 [[package]]
