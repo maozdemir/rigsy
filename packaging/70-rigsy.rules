@@ -53,9 +53,14 @@ KERNEL=="hidraw*", ATTRS{idVendor}=="0951", ATTRS{idProduct}=="1718", TAG+="uacc
 KERNEL=="hidraw*", ATTRS{idVendor}=="0951", ATTRS{idProduct}=="16ea", TAG+="uaccess"
 KERNEL=="hidraw*", ATTRS{idVendor}=="0951", ATTRS{idProduct}=="16eb", TAG+="uaccess"
 
+# Cloud III
+KERNEL=="hidraw*", ATTRS{idVendor}=="03f0", ATTRS{idProduct}=="03cc", TAG+="uaccess"
+KERNEL=="hidraw*", ATTRS{idVendor}=="03f0", ATTRS{idProduct}=="089d", TAG+="uaccess"
+
 # Cloud III Wireless
 KERNEL=="hidraw*", ATTRS{idVendor}=="03f0", ATTRS{idProduct}=="05b7", TAG+="uaccess"
 KERNEL=="hidraw*", ATTRS{idVendor}=="03f0", ATTRS{idProduct}=="0c9d", TAG+="uaccess"
+KERNEL=="hidraw*", ATTRS{idVendor}=="03f0", ATTRS{idProduct}=="0fcc", TAG+="uaccess"
 
 # Cloud III S Wireless
 KERNEL=="hidraw*", ATTRS{idVendor}=="03f0", ATTRS{idProduct}=="06be", TAG+="uaccess"
@@ -72,6 +77,15 @@ KERNEL=="hidraw*", ATTRS{idVendor}=="0951", ATTRS{idProduct}=="1723", TAG+="uacc
 KERNEL=="hidraw*", ATTRS{idVendor}=="0951", ATTRS{idProduct}=="1749", TAG+="uaccess"
 KERNEL=="hidraw*", ATTRS{idVendor}=="03f0", ATTRS{idProduct}=="0e90", TAG+="uaccess"
 
+# Cloud Stinger 3 Wireless
+KERNEL=="hidraw*", ATTRS{idVendor}=="03f0", ATTRS{idProduct}=="01c6", TAG+="uaccess"
+
+# Cloud Stinger 3 Wireless (Xbox)
+KERNEL=="hidraw*", ATTRS{idVendor}=="03f0", ATTRS{idProduct}=="0dc5", TAG+="uaccess"
+
+# Cloud Stinger 3 Wireless (PlayStation)
+KERNEL=="hidraw*", ATTRS{idVendor}=="03f0", ATTRS{idProduct}=="03c6", TAG+="uaccess"
+
 # QuadCast S
 KERNEL=="hidraw*", ATTRS{idVendor}=="0951", ATTRS{idProduct}=="171f", TAG+="uaccess"
 KERNEL=="hidraw*", ATTRS{idVendor}=="03f0", ATTRS{idProduct}=="0f8b", TAG+="uaccess"
@@ -83,6 +97,28 @@ KERNEL=="hidraw*", ATTRS{idVendor}=="03f0", ATTRS{idProduct}=="0d8b", TAG+="uacc
 
 # DuoCast
 KERNEL=="hidraw*", ATTRS{idVendor}=="03f0", ATTRS{idProduct}=="098c", TAG+="uaccess"
+
+# Cloud Alpha 2 Wireless
+KERNEL=="hidraw*", ATTRS{idVendor}=="03f0", ATTRS{idProduct}=="08be", TAG+="uaccess"
+
+# Cloud Flight 2
+KERNEL=="hidraw*", ATTRS{idVendor}=="03f0", ATTRS{idProduct}=="0ac1", TAG+="uaccess"
+
+# CloudX Flight 2
+KERNEL=="hidraw*", ATTRS{idVendor}=="03f0", ATTRS{idProduct}=="0cc1", TAG+="uaccess"
+
+# SoloCast 2
+KERNEL=="hidraw*", ATTRS{idVendor}=="03f0", ATTRS{idProduct}=="0fbf", TAG+="uaccess"
+
+# SoloCast 2 Pro
+KERNEL=="hidraw*", ATTRS{idVendor}=="03f0", ATTRS{idProduct}=="02c8", TAG+="uaccess"
+
+# FlipCast
+KERNEL=="hidraw*", ATTRS{idVendor}=="03f0", ATTRS{idProduct}=="09c0", TAG+="uaccess"
+
+# QuadCast 2 S
+KERNEL=="hidraw*", ATTRS{idVendor}=="03f0", ATTRS{idProduct}=="0d84", TAG+="uaccess"
+KERNEL=="hidraw*", ATTRS{idVendor}=="03f0", ATTRS{idProduct}=="0fb4", TAG+="uaccess"
 
 # Pulsefire Mat RGB
 KERNEL=="hidraw*", ATTRS{idVendor}=="0951", ATTRS{idProduct}=="1741", TAG+="uaccess"

@@ -6,6 +6,8 @@
 pub mod dart;
 pub mod headset;
 pub mod lighting;
+pub mod universal;
+pub mod quadcast;
 
 /// One transfer to the device. Byte 0 is always the report ID (0 when the
 /// device does not number its reports).
@@ -45,8 +47,6 @@ impl Report {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Protocol {
-    /// Shown in the device list using USB metadata, with no HID reports.
-    DisplayOnly,
     /// Four-byte `81 RR GG BB` cells in a run of feature reports. `announce`
     /// is the packet count some models want in the opening report.
     Stream { packets: usize, announce: Option<u8> },
@@ -58,7 +58,11 @@ pub enum Protocol {
     Dart,
     CloudII,
     CloudIII,
+    CloudIIIWired,
     CloudIIIS,
+    Stinger3,
+    Universal(universal::DeviceKind),
+    QuadCast2S,
     CloudAlpha,
     CloudFlight,
 }
@@ -70,10 +74,14 @@ impl Protocol {
         match self {
             Protocol::CloudII => Some(0x06),
             Protocol::CloudIII => Some(0x66),
-            Protocol::CloudIIIS => Some(0x0c),
+            Protocol::CloudIIIS | Protocol::Stinger3 => Some(0x0c),
             Protocol::CloudAlpha | Protocol::CloudFlight => Some(0x21),
             _ => None,
         }
+    }
+
+    pub(crate) fn single_write_audio(self) -> bool {
+        matches!(self, Self::CloudIII | Self::CloudIIIWired | Self::Stinger3 | Self::Universal(_) | Self::QuadCast2S)
     }
 
     /// Models that fall back to their stored effect when frames stop coming.
@@ -83,7 +91,11 @@ impl Protocol {
             Protocol::Dart
                 | Protocol::CloudII
                 | Protocol::CloudIII
+                | Protocol::CloudIIIWired
                 | Protocol::CloudIIIS
+                | Protocol::Stinger3
+                | Protocol::Universal(_)
+                | Protocol::QuadCast2S
                 | Protocol::CloudAlpha
                 | Protocol::CloudFlight
         )

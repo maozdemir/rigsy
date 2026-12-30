@@ -11,9 +11,9 @@ Rigsy is an independent project. It is not made, endorsed or supported by
 HyperX or HP. HyperX and the product names are trademarks of their owners and
 are used here only to say which hardware works.
 
-> **Not yet tried on real hardware.** The packets follow public protocol notes,
-> and the Pulsefire Dart encoders are checked against captured USB traffic, but
-> so far everything has run against simulated devices only. macOS is untested.
+> Cloud III S Wireless has been tested on real hardware. The Pulsefire Dart
+> encoders are checked against captured USB traffic. Other models are tested
+> with simulated devices. macOS is untested.
 
 ## What it does
 
@@ -35,8 +35,15 @@ What works depends on the model:
 | Alloy Origins, Origins Core, Origins 60, Origins 65, Elite 2 | Lighting |
 | Cloud III S Wireless | Battery, mute, sidetone, auto-off, voice prompts, 10-band equaliser |
 | Cloud Alpha Wireless | Battery, mute, sidetone, auto-off, voice prompts |
-| Cloud III Wireless | Battery, mute, sidetone, auto-off |
-| Cloud III | Optional device picture |
+| Cloud III Wireless | Battery, colour, mute, sidetone, auto-off. Not tested on real hardware |
+| Cloud III | Colour, sidetone on/off. Not tested on real hardware |
+| Cloud Stinger 3 Wireless (PC, Xbox, PlayStation) | Battery, colour, link, mute status, sidetone, auto-off. Not tested on real hardware |
+| Cloud Alpha 2 Wireless | Firmware, colour, battery, link, audio status, auto-off. Not tested on real hardware |
+| Cloud Flight 2, CloudX Flight 2 | Firmware, colour, battery, link, mute and sidetone status, auto-off. Not tested on real hardware |
+| SoloCast 2 | Firmware, colour, filter status. Filters can be changed when the full audio reply is safe to write back. Not tested on real hardware |
+| SoloCast 2 Pro | Firmware, colour, mute, levels and monitoring status. Not tested on real hardware |
+| FlipCast | Firmware, colour, monitor balance status. Not tested on real hardware |
+| QuadCast 2 S | Mute, polar pattern, monitor balance and a centre control. Not tested on real hardware |
 | Cloud II Wireless, Cloud Flight S | Battery, sidetone, auto-off |
 | Cloud Flight | Battery |
 | QuadCast S, DuoCast, Pulsefire Mat RGB, Fury Ultra | Lighting |

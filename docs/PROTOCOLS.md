@@ -16,8 +16,9 @@ Rigsy's code is its own. The facts below came from:
 - [HyperHeadset](https://github.com/LennardKittner/HyperHeadset) (MIT):
   headset commands and replies.
 
-Only the Dart encoders have been compared with real traffic. The lighting and
-headset messages are tested against these descriptions, not against devices.
+The Dart encoders have been compared with real traffic. Cloud III S Wireless
+has been tested on real hardware. Newer audio models are tested with simulated
+devices and hand-built reports.
 
 ## Lighting
 
@@ -87,6 +88,131 @@ sends the whole curve when it takes over and again whenever the headset wakes.
 | Cloud III S Wireless | `0C 02 03 q 00 cmd value`; `q` is 1 to ask, 0 to set | 1 mute, 11 voice prompts, 13 sidetone, 74 auto-off (seconds, two bytes, high first), 95 equaliser |
 | Cloud Alpha Wireless | `21 BB cmd value` | 16 sidetone, 17 sidetone volume, 18 auto-off, 19 voice prompts, 21 mute |
 | Cloud Flight | `21 FF 05` | none; replies with cell voltage, which Rigsy converts to a percentage |
+
+### Cloud III Wireless
+
+PID `0FCC` uses collection `FF13/0001`. The 62-byte output report starts with
+`66`. Queries `82`, `84`, `85`, `86` and `8F` read link, sidetone,
+auto-off, mute and colour, respectively. The answer repeats the command and
+carries the value at byte 2. Colour 0 is black and colour 2 is black and red.
+Rigsy asks until a colour answer arrives. Query `88` reads the sidetone volume.
+Battery requests `89` and `8A` go
+out in that order. The percentage on `89` is interpreted from byte 4 as on
+earlier units. Charging changes can arrive as notifications.
+
+### Cloud Stinger 3 Wireless
+
+PC `01C6`, Xbox `0DC5` and PlayStation `03C6` use `01C0/0001` and the
+Cloud III S frame. Queries are `02` link (2 means connected), `06` battery
+(byte 6), `04` mute, `16` sidetone, `4B` auto-off and `4D` colour.
+Writes are `0D` for sidetone on/off and `4A` for auto-off. The timer is two
+bytes, high first, and takes 0, 600, 1,200 or 1,800 seconds (decimal).
+
+Report `0D` announces battery (1), mute (3), sidetone (5), microphone boom
+(9) and link (`0C`, value 1 connected). Charging notification polarity is
+unconfirmed. Mute has no write message. Sidetone level is omitted because
+its range is unknown. Voice prompts, playback mute and equaliser messages
+for Cloud III S are outside this model's command set.
+
+### Cloud III wired
+
+PIDs `03CC` and `089D` use `01C0/0001`. Send a 64-byte feature report,
+wait 10 ms (decimal), then read feature report `20`. `20 04` asks for
+colour and `20 06` asks whether sidetone is on. Both replies carry the
+value at byte 2. `20 86 v` sets sidetone (0 off, 1 on). The sidetone level
+reply is unconfirmed. Battery and mute have no messages in this family.
+
+## Universal audio
+
+64-byte output reports begin with a report ID and command. The answer uses
+the next report ID and the same command. The high two command bits select a
+child device. These messages address the device itself. `FF 01` acknowledges
+a write.
+
+| Model | Audio PID and collection | Separate light PID and collection |
+| --- | --- | --- |
+| Cloud Alpha 2 Wireless | `08BE FF13/FF00` | Shares the audio collection |
+| Cloud Flight 2, CloudX Flight 2 | `0AC1`, `0CC1 FF90/FF00` | Shares the audio collection |
+| SoloCast 2 | `0FBF FF90/FF00` | None |
+| SoloCast 2 Pro | `02C8 FF90/FF00` | `01C8 FF00/0001` |
+| FlipCast | `09C0 FF90/FF00` | `0BC0 FF00/0001` |
+
+| Request | Reply |
+| --- | --- |
+| `10 01` | `11 01`. Firmware at `2B`, secondary firmware at `2F` if a secondary PID is present at `2D`, two bytes low first. Colour at `33`, feature masks at `38` to `3B`. The identifier at `02` to `1E` is skipped. |
+| `52 01` | `53 01`. Byte 2 is 1 when connected. Wireless reads wait for link. |
+| `50 02` | `51 02`. Percentage at 2, charging state at 3 (0 idle, 1 charging, 2 full, 3 error), temperature at 4-5, voltage at 6-7, low battery threshold at `0A`. |
+| `54 02 01` | `55 02`. The profile 1 auto-off timer occupies bytes 2-4, seconds, low first. |
+| `54 01 01 00 t0 t1 t2` | Set the profile 1 timer on the wireless headsets. Values are 0, 600, 1,200 or 1,800 seconds (decimal). |
+| `60 02` | `61 02`. Feature bits at 2-3, audio values at 4-`10` and `1B`. |
+
+Audio offsets in the next table are decimal.
+
+| Audio field | Read | Write | Read offset |
+| --- | --- | --- | --- |
+| Microphone mute, level | 4, 5 | 2, 3 | Confirmed mute, inferred level |
+| Polar pattern | 6 | 4 | Inferred |
+| Filters (bit 0 high-pass, bit 1 low-pass) | 7 | 5 | Confirmed |
+| Sidetone on, level | 8, 9 | 6, 7 | Confirmed on/off, inferred level |
+| Balance on, level | 10, 11 | 8, 9 | Confirmed on/off, inferred level |
+| Chat mix | 12 | 10 | Inferred |
+| Playback unmuted, level | 13, 14 | 11, 12 | Confirmed mute state, inferred level |
+| Playback and microphone equaliser indices | 15, 16 | 13, 14 | Inferred |
+| Reverse mute light | 27 | 15 | Confirmed |
+
+In the first feature byte, bits 0-7 mark microphone, polar pattern, filters,
+sidetone, balance, chat mix, playback and microphone equaliser. Bits 0 and 1
+of the second mark playback equaliser and reverse mute light.
+
+`60 01` writes the entire audio block. Rigsy reads a fresh full 64-byte
+answer first, checks it, changes one field, writes once, then reads again.
+Preserved fields must have confirmed read offsets. Features declared absent
+are sent as zero. An unverified write locks further writes for the session
+and shows a warning. Rigsy also blocks a write if an earlier audio request
+went unanswered and a late reply could be mistaken for a fresh one.
+
+SoloCast 2 filters can be changed when the reply passes these checks. Mic
+mute and sidetone on Alpha 2 and Flight 2 stay read-only because their
+features also contain unconfirmed level bytes. Active balance on FlipCast
+and SoloCast 2 Pro has the same issue. Other fields in the audio block are
+shown where the model uses them, with inferred values displayed in their
+reported units. Unknown level ranges also prevent offering level controls.
+
+Notifications begin with `FB kind value`. Rigsy handles profile (`02`),
+charging (`09`), link (`0A`), low battery (`0B`), microphone mute
+(`0D`), boom (`0F`), mic level (`10`), battery level (`13`), balance
+(`16`), chat mix (`17`), playback mute (`18`), playback level (`19`),
+playback equaliser index (`1A`), sidetone level (`1D`) and polar pattern
+(`25`). Sidetone notification `0E` triggers an audio read because its
+polarity is uncertain.
+
+## QuadCast 2 S audio
+
+Both audio PIDs (`0D84`, `0FB4`) use `FF90/0001`. The separate light
+collection `02B5 FF13/FF00` is unused. The 64-byte messages are:
+
+| Get | Set | Meaning |
+| --- | --- | --- |
+| `77 85` | `77 05 v` | Polar pattern. 0 bidirectional, 1 cardioid, 2 omnidirectional, 3 stereo. |
+| `77 86` | `77 06 v` | Microphone mute. 1 muted. |
+| `77 8A` | `77 0A 03` | Monitor balance. 3 is the centre. The remaining write range is unconfirmed. |
+| `77 8C` | | Balance status. |
+
+Replies repeat the query and carry the value at byte 2. Notifications use the
+setting command and the same value offset. Balance echoes within 50 ms
+(decimal) of a write are ignored. Filters have unconfirmed bit meanings and
+the two level controls have unconfirmed ranges.
+
+### Excluded audio features
+
+These newer models have no lighting controls in Rigsy. Live light framing
+details and stored colour packing remain unconfirmed. Stored equalisers,
+including SoloCast 2 presence boost, are outside this change. Key
+reassignment is incomplete. Clutch Tachi uses a different transport.
+QuadCast 2 and devices identified by USB ID alone stay outside this audio
+support. Detection-only and update-mode interfaces are excluded from
+opening, as are the separate light collections. Reset, pairing, calibration
+and macro management messages are excluded from the universal builders.
 
 ## Windows sound engine
 

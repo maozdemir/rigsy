@@ -3,7 +3,7 @@
 //! Five families with the same ideas and different framing. A [`Setting`] is
 //! something Rigsy can change; a [`Reading`] is something it learned.
 
-use super::{Protocol, Report, ReportKind};
+use super::{quadcast::{self, PolarPattern}, universal, Protocol, Report, ReportKind};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Setting {
@@ -13,6 +13,9 @@ pub enum Setting {
     /// Minutes of silence before the headset turns off; 0 = never.
     AutoOff(u8),
     VoicePrompts(bool),
+    Filters(u8),
+    Polar(PolarPattern),
+    MonitorBalance(u8),
     /// One equaliser band, in hundredths of a decibel.
     Band { band: u8, gain: i16 },
 }
@@ -62,8 +65,19 @@ pub enum Reading {
     Sidetone(bool),
     SidetoneVolume(u8),
     AutoOff(u8),
+    AutoOffSeconds(u32),
+    LowBattery,
+    DeviceProfile(u8),
     VoicePrompts(bool),
     Surround(bool),
+    UniversalStatus { firmware: u16, secondary_firmware: Option<u16>, features: u32 },
+    Audio(universal::AudioBlock),
+    AudioValue(universal::AudioField, u8),
+    RefreshAudio,
+    Polar(PolarPattern),
+    MonitorBalance(u8),
+    BalanceStatus(u8),
+    BatteryDetails { charging: u8, temperature: i16, voltage: u16, low_threshold: u8 },
 }
 
 /// Which settings a family accepts.
@@ -83,6 +97,10 @@ pub fn abilities(p: Protocol) -> Abilities {
         Protocol::CloudIII => Abilities {
             mute: true, sidetone: true, sidetone_volume: true, auto_off: true, ..Default::default()
         },
+        Protocol::CloudIIIWired => Abilities { sidetone: true, ..Default::default() },
+        Protocol::QuadCast2S => Abilities { mute: true, ..Default::default() },
+        Protocol::Universal(device) => Abilities { auto_off: device.wireless(), ..Default::default() },
+        Protocol::Stinger3 => Abilities { sidetone: true, auto_off: true, ..Default::default() },
         Protocol::CloudIIIS => Abilities {
             mute: true, sidetone: true, auto_off: true, voice_prompts: true, equalizer: true,
             ..Default::default()
@@ -124,6 +142,12 @@ fn cloud3s(query: bool, cmd: u8, value: &[u8]) -> Vec<Report> {
     vec![Report::output(b).settle(50)]
 }
 
+fn wired(cmd: u8, value: u8) -> Vec<Report> {
+    let mut bytes = vec![0; 64];
+    bytes[..3].copy_from_slice(&[0x20, cmd, value]);
+    vec![Report::feature(bytes).settle(10)]
+}
+
 fn alpha(cmd: u8, value: u8) -> Vec<Report> {
     let mut b = vec![0u8; 64];
     b[..4].copy_from_slice(&[0x21, 0xbb, cmd, value]);
@@ -133,6 +157,11 @@ fn alpha(cmd: u8, value: u8) -> Vec<Report> {
 /// Reports that change one setting; empty when the family has no such control.
 pub fn set(p: Protocol, s: Setting) -> Vec<Report> {
     match (p, s) {
+        (Protocol::QuadCast2S, setting) => quadcast::set(setting).into_iter().collect(),
+        (Protocol::Universal(device), Setting::AutoOff(min)) if device.wireless() => {
+            universal::auto_off(min).into_iter().collect()
+        }
+        (Protocol::CloudIIIWired, Setting::Sidetone(on)) => wired(0x86, on as u8),
         (Protocol::CloudII, Setting::Sidetone(on)) => cloud2(25, on as u8),
         (Protocol::CloudII, Setting::AutoOff(min)) => cloud2(24, min),
         (Protocol::CloudIII, Setting::Sidetone(on)) => cloud3(1, on as u8),
@@ -141,8 +170,11 @@ pub fn set(p: Protocol, s: Setting) -> Vec<Report> {
         (Protocol::CloudIII, Setting::SidetoneVolume(v)) => cloud3(5, v),
         (Protocol::CloudIIIS, Setting::MicMuted(on)) => cloud3s(false, 0x01, &[on as u8]),
         (Protocol::CloudIIIS, Setting::VoicePrompts(on)) => cloud3s(false, 0x0b, &[on as u8]),
-        (Protocol::CloudIIIS, Setting::Sidetone(on)) => cloud3s(false, 0x0d, &[on as u8]),
+        (Protocol::CloudIIIS | Protocol::Stinger3, Setting::Sidetone(on)) => cloud3s(false, 0x0d, &[on as u8]),
         (Protocol::CloudIIIS, Setting::AutoOff(min)) => {
+            cloud3s(false, 0x4a, &(u16::from(min) * 60).to_be_bytes())
+        }
+        (Protocol::Stinger3, Setting::AutoOff(min @ (0 | 10 | 20 | 30))) => {
             cloud3s(false, 0x4a, &(u16::from(min) * 60).to_be_bytes())
         }
         // One band per report; the headset ignores any more.
@@ -162,7 +194,10 @@ pub fn set(p: Protocol, s: Setting) -> Vec<Report> {
 /// Asks for the shell colour. It never changes, so one answer is enough.
 pub fn ask_colour(p: Protocol) -> Vec<Report> {
     match p {
-        Protocol::CloudIIIS => cloud3s(true, 0x4d, &[]),
+        Protocol::CloudIIIS | Protocol::Stinger3 => cloud3s(true, 0x4d, &[]),
+        Protocol::CloudIII => cloud3(0x8f, 0),
+        Protocol::CloudIIIWired => wired(0x04, 0),
+        Protocol::Universal(_) => vec![universal::ask_status()],
         _ => Vec::new(),
     }
 }
@@ -170,13 +205,18 @@ pub fn ask_colour(p: Protocol) -> Vec<Report> {
 /// Reports that ask for everything the headset can tell us, except its colour.
 pub fn ask_all(p: Protocol) -> Vec<Report> {
     match p {
+        Protocol::CloudIIIWired => wired(0x06, 0),
+        Protocol::Universal(device) => universal::questions(device),
+        Protocol::QuadCast2S => quadcast::questions(),
         Protocol::CloudII => [1u8, 2, 3, 26].iter().flat_map(|c| cloud2(*c, 0)).collect(),
         Protocol::CloudIII => {
-            [130u8, 137, 138, 134, 132, 136, 133].iter().flat_map(|c| cloud3(*c, 0)).collect()
+            [0x82u8, 0x89, 0x8a, 0x86, 0x84, 0x88, 0x85].iter().flat_map(|c| cloud3(*c, 0)).collect()
         }
         Protocol::CloudIIIS => {
             [0x02u8, 0x06, 0x48, 0x04, 0x16, 0x4b, 0x14].iter().flat_map(|c| cloud3s(true, *c, &[])).collect()
         }
+        Protocol::Stinger3 => [2, 6, 4, 0x16, 0x4b].into_iter()
+            .flat_map(|cmd| cloud3s(true, cmd, &[])).collect(),
         Protocol::CloudAlpha => {
             [3u8, 11, 12, 10, 8, 5, 6, 7, 9].iter().flat_map(|c| alpha(*c, 0)).collect()
         }
@@ -201,6 +241,10 @@ pub fn decode(p: Protocol, m: &[u8]) -> Vec<Reading> {
     use Reading::*;
     let on = |b: u8| b == 1;
     match (p, m) {
+        (Protocol::Universal(_), _) => universal::decode(m),
+        (Protocol::QuadCast2S, _) => quadcast::decode(m).into_iter().collect(),
+        (Protocol::CloudIIIWired, [0x20, 4, v, ..]) => vec![Colour(*v)],
+        (Protocol::CloudIIIWired, [0x20, 6, v, ..]) => vec![Sidetone(on(*v))],
         (Protocol::CloudII, [0x0b, _, 0xbb, cmd, v, rest @ ..]) => match cmd {
             1 => vec![Linked(matches!(v, 1 | 4))],
             2 => rest.get(2).map(|b| Battery((*b).min(100))).into_iter().collect(),
@@ -223,16 +267,17 @@ pub fn decode(p: Protocol, m: &[u8]) -> Vec<Reading> {
             133 => vec![AutoOff(*v)],
             132 => vec![Sidetone(on(*v))],
             136 => vec![SidetoneVolume(*v)],
+            0x8f => vec![Colour(if matches!(v, 0 | 2) { *v } else { 255 })],
             _ => vec![],
         },
         // An answer to a question; FF means the headset is not reachable.
-        (Protocol::CloudIIIS, [0x0c, _, _, _, _, cmd, v, rest @ ..]) if *v != 0xff => match cmd {
+        (Protocol::CloudIIIS | Protocol::Stinger3, [0x0c, 2, 3, _, _, cmd, v, rest @ ..]) if *v != 0xff => match cmd {
             0x02 => vec![Linked(*v == 2)],
             0x04 => vec![MicMuted(on(*v))],
             0x06 => vec![Battery((*v).min(100))],
-            0x14 => vec![VoicePrompts(on(*v))],
+            0x14 if p == Protocol::CloudIIIS => vec![VoicePrompts(on(*v))],
             0x16 => vec![Sidetone(on(*v))],
-            0x48 => vec![Charging(on(*v))],
+            0x48 if p == Protocol::CloudIIIS => vec![Charging(on(*v))],
             0x4d => vec![Colour(*v)],
             0x4b => rest
                 .first()
@@ -242,11 +287,12 @@ pub fn decode(p: Protocol, m: &[u8]) -> Vec<Reading> {
             _ => vec![],
         },
         // Something changed on the headset itself.
-        (Protocol::CloudIIIS, [0x0d, _, _, _, kind, v, ..]) => match kind {
+        (Protocol::CloudIIIS | Protocol::Stinger3, [0x0d, _, _, _, kind, v, ..]) => match kind {
             1 => vec![Battery((*v).min(100))],
             3 => vec![MicMuted(on(*v))],
             5 => vec![Sidetone(on(*v))],
-            10 => vec![Charging(on(*v))],
+            9 if p == Protocol::Stinger3 => vec![MicAttached(on(*v))],
+            10 if p == Protocol::CloudIIIS => vec![Charging(on(*v))],
             12 => vec![Linked(on(*v))],
             _ => vec![],
         },
@@ -280,103 +326,4 @@ pub fn decode(p: Protocol, m: &[u8]) -> Vec<Reading> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn cloud_iii_s_tells_its_shell_colour() {
-        let p = Protocol::CloudIIIS;
-        let ask = ask_colour(p);
-        assert_eq!(ask.len(), 1);
-        assert_eq!(ask[0].bytes[..7], [0x0c, 2, 3, 1, 0, 0x4d, 0]);
-        // As answered by a black and red headset.
-        assert_eq!(decode(p, &[0x0c, 2, 3, 1, 0, 0x4d, 2, 0]), [Reading::Colour(2)]);
-        // The dongle's answer while the headset is off.
-        assert!(decode(p, &[0x0c, 2, 3, 1, 0, 0x4d, 0xff, 0]).is_empty());
-        assert!(ask_colour(Protocol::CloudIII).is_empty());
-    }
-
-    #[test]
-    fn framing() {
-        let r = set(Protocol::CloudII, Setting::AutoOff(20));
-        assert_eq!(r[0].kind, ReportKind::Prime);
-        assert_eq!(r[1].bytes.len(), 62);
-        assert_eq!(&r[1].bytes[..17], &[6, 0, 2, 0, 0x9a, 0, 0, 0x68, 0x4a, 0x8e, 0x0a, 0, 0, 0, 0xbb, 24, 20]);
-        assert_eq!(&set(Protocol::CloudIII, Setting::MicMuted(true))[0].bytes[..3], &[0x66, 3, 1]);
-        assert_eq!(&set(Protocol::CloudAlpha, Setting::MicMuted(true))[0].bytes[..4], &[0x21, 0xbb, 21, 1]);
-        assert!(set(Protocol::CloudFlight, Setting::MicMuted(true)).is_empty());
-    }
-
-    #[test]
-    fn declared_abilities_match_the_encoders() {
-        for p in [Protocol::CloudII, Protocol::CloudIII, Protocol::CloudIIIS, Protocol::CloudAlpha, Protocol::CloudFlight] {
-            let a = abilities(p);
-            let has = |s| !set(p, s).is_empty();
-            assert_eq!(a.mute, has(Setting::MicMuted(true)));
-            assert_eq!(a.sidetone, has(Setting::Sidetone(true)));
-            assert_eq!(a.sidetone_volume, has(Setting::SidetoneVolume(1)));
-            assert_eq!(a.auto_off, has(Setting::AutoOff(1)));
-            assert_eq!(a.voice_prompts, has(Setting::VoicePrompts(true)));
-            assert_eq!(a.equalizer, has(Setting::Band { band: 0, gain: 0 }));
-        }
-    }
-
-    #[test]
-    fn cloud_iii_s() {
-        use Reading::*;
-        const P: Protocol = Protocol::CloudIIIS;
-        let sent = |s| set(P, s)[0].bytes[..9].to_vec();
-        assert_eq!(sent(Setting::MicMuted(true)), [0x0c, 2, 3, 0, 0, 0x01, 1, 0, 0]);
-        assert_eq!(sent(Setting::AutoOff(20)), [0x0c, 2, 3, 0, 0, 0x4a, 0x04, 0xb0, 0]);
-        assert_eq!(sent(Setting::Band { band: 9, gain: 600 }), [0x0c, 2, 3, 0, 0, 0x5f, 9, 0x02, 0x58]);
-        assert_eq!(sent(Setting::Band { band: 0, gain: -350 }), [0x0c, 2, 3, 0, 0, 0x5f, 0, 0xfe, 0xa2]);
-        assert!(set(P, Setting::Band { band: 10, gain: 0 }).is_empty());
-        assert_eq!(ask_all(P)[1].bytes[..7], [0x0c, 2, 3, 1, 0, 0x06, 0]);
-        assert_eq!(decode(P, &[0x0c, 2, 3, 1, 0, 0x06, 85, 0]), [Battery(85)]);
-        assert_eq!(decode(P, &[0x0c, 2, 3, 1, 0, 0x06, 0xff, 0]), []);
-        assert_eq!(decode(P, &[0x0c, 2, 3, 1, 0, 0x4b, 0x04, 0xb0]), [AutoOff(20)]);
-        assert_eq!(decode(P, &[0x0d, 0, 0, 0, 12, 1]), [Linked(true)]);
-        assert_eq!(decode(P, &[0x05, 0x02]), [MicMuted(true)]);
-        for r in ask_all(P) {
-            assert_eq!(Some(r.bytes[0]), P.command_report());
-        }
-    }
-
-    #[test]
-    fn only_moved_bands_are_sent() {
-        let flat = CURVES[0].1;
-        assert_eq!(curve_changes(None, &flat).len(), 10);
-        assert!(curve_changes(Some(&flat), &flat).is_empty());
-        let mut c = flat;
-        c[3] = -99.0;
-        assert_eq!(curve_changes(Some(&flat), &c), [Setting::Band { band: 3, gain: -800 }]);
-        assert_eq!((curve_name(&flat), curve_name(&c)), ("Flat", "Custom"));
-        for (name, c) in CURVES {
-            assert!(c.iter().all(|g| g.abs() <= GAIN_MAX && g % GAIN_STEP == 0.0), "{name}");
-        }
-    }
-
-    #[test]
-    fn readings() {
-        use Reading::*;
-        assert_eq!(decode(Protocol::CloudII, &[11, 0, 187, 2, 0, 0, 0, 64]), [Battery(64)]);
-        assert_eq!(decode(Protocol::CloudIII, &[0x66, 137, 15, 1, 80]), [Battery(80)]);
-        assert_eq!(decode(Protocol::CloudIII, &[0x66, 137, 0, 0, 80]), []);
-        assert_eq!(decode(Protocol::CloudAlpha, &[0x21, 0xbb, 36, 2]), [Linked(true)]);
-        let flight = |mv: u16| decode(Protocol::CloudFlight, &[&[0x21, 0xff, 5][..], &mv.to_be_bytes()].concat());
-        assert_eq!(flight(3784)[2], Battery(50));
-        assert_eq!(flight(3000)[2], Battery(5));
-        assert_eq!(flight(4200), [Linked(true), Charging(true)]);
-    }
-
-    #[test]
-    fn short_or_odd_input_never_panics() {
-        for p in [Protocol::CloudII, Protocol::CloudIII, Protocol::CloudIIIS, Protocol::CloudAlpha, Protocol::CloudFlight] {
-            for len in 0..10 {
-                for b in 0..=255u8 {
-                    decode(p, &vec![b; len]);
-                }
-            }
-        }
-    }
-}
+mod tests;

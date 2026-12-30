@@ -237,6 +237,9 @@ static MICROPHONE: LazyLock<Layout> = LazyLock::new(|| Layout {
     ],
 });
 
+static AUDIO_MICROPHONE: LazyLock<Layout> =
+    LazyLock::new(|| Layout { body: Body::Microphone, width: 5.0, height: 9.0, leds: Vec::new() });
+
 static HEADSET: LazyLock<Layout> =
     LazyLock::new(|| Layout { body: Body::Headset, width: 10.0, height: 9.0, leds: Vec::new() });
 
@@ -255,6 +258,7 @@ pub enum LayoutId {
     MatTwenty,
     Microphone,
     Headset,
+    AudioMicrophone,
 }
 
 impl LayoutId {
@@ -272,6 +276,7 @@ impl LayoutId {
             LayoutId::MatTwoZone => &MAT_TWO_ZONE,
             LayoutId::MatTwenty => &MAT_TWENTY,
             LayoutId::Microphone => &MICROPHONE,
+            LayoutId::AudioMicrophone => &AUDIO_MICROPHONE,
             LayoutId::Headset => &HEADSET,
         }
     }
@@ -287,7 +292,7 @@ mod tests {
         use LayoutId::*;
         for id in [
             Origins, Elite2, OriginsCore, Origins60, Origins65, MouseLogo, MouseWheel,
-            MouseLogoWheel, MouseSurge, MatTwoZone, MatTwenty, Microphone, Headset,
+            MouseLogoWheel, MouseSurge, MatTwoZone, MatTwenty, Microphone, Headset, AudioMicrophone,
         ] {
             let l = id.get();
             let slots: HashSet<_> = l.leds.iter().map(|x| x.slot).collect();

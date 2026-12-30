@@ -17,6 +17,9 @@ impl From<HidError> for TransportError {
 
 pub trait Transport: Send {
     fn send(&mut self, r: &Report) -> Result<(), TransportError>;
+    fn get_feature(&mut self, _id: u8, _len: usize) -> Result<Vec<u8>, TransportError> {
+        Err(TransportError("Feature reads are unavailable.".into()))
+    }
     /// The next waiting input report, or `None` when there is none.
     fn poll(&mut self) -> Result<Option<Vec<u8>>, TransportError>;
 }
@@ -25,11 +28,19 @@ pub struct Hid {
     device: HidDevice,
     /// Some Windows drivers take commands only as feature reports.
     output_as_feature: bool,
+    feature_fallback: bool,
 }
 
 impl Hid {
     pub fn new(device: HidDevice) -> Self {
-        Hid { device, output_as_feature: false }
+        Hid { device, output_as_feature: false, feature_fallback: true }
+    }
+}
+
+impl Hid {
+    pub(crate) fn with_output_only(mut self) -> Self {
+        self.feature_fallback = false;
+        self
     }
 }
 
@@ -46,7 +57,7 @@ impl Transport for Hid {
             }
             ReportKind::Output => {
                 if let Err(e) = self.device.write(&r.bytes) {
-                    if cfg!(windows) && self.device.send_feature_report(&r.bytes).is_ok() {
+                    if self.feature_fallback && cfg!(windows) && self.device.send_feature_report(&r.bytes).is_ok() {
                         self.output_as_feature = true;
                     } else {
                         return Err(e.into());
@@ -55,6 +66,14 @@ impl Transport for Hid {
             }
         }
         Ok(())
+    }
+
+    fn get_feature(&mut self, id: u8, len: usize) -> Result<Vec<u8>, TransportError> {
+        let mut bytes = vec![0; len];
+        bytes[0] = id;
+        let n = self.device.get_feature_report(&mut bytes)?;
+        bytes.truncate(n);
+        Ok(bytes)
     }
 
     fn poll(&mut self) -> Result<Option<Vec<u8>>, TransportError> {

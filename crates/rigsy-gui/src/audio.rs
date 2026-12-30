@@ -1,3 +1,5 @@
+mod newer;
+
 use eframe::egui::{self, vec2, DragValue, Shape, Slider, Stroke, Ui};
 use rigsy_core::{
     manager::{Device, Link, Status},
@@ -11,29 +13,12 @@ use crate::{
 };
 
 pub fn show(ui: &mut Ui, c: &mut DeviceConfig, d: &Device, st: &Status) {
-    if d.model.protocol == Protocol::DisplayOnly {
-        ui.label(soft("Use the controls on the headset."));
+    if newer::show(ui, c, d, st) {
         return;
     }
     let can = abilities(d.model.protocol);
     ui.add_enabled_ui(st.link == Link::Ready, |ui| {
-        // Mute is momentary, so it is not part of the profile.
-        if let Some(m) = st.mic_muted {
-            row(ui, "Microphone", |ui| {
-                if can.mute {
-                    let mut live = !m;
-                    if segmented(ui, &mut live, &[(true, "Live"), (false, "Muted")]) {
-                        d.set_headset(Setting::MicMuted(!live));
-                    }
-                } else {
-                    ui.label(if m { "Muted" } else { "Live" });
-                    ui.label(soft("Use the button on the headset to change it."));
-                }
-                if st.mic_attached == Some(false) {
-                    ui.colored_label(WARN, "The microphone is unplugged.");
-                }
-            });
-        }
+        mute(ui, d, st, can.mute, "Use the button on the headset to change it.");
         let prefs = c.headset.clone().unwrap_or_default();
         let mut new = prefs.clone();
         if can.sidetone {
@@ -46,21 +31,20 @@ pub fn show(ui: &mut Ui, c: &mut DeviceConfig, d: &Device, st: &Status) {
         }
         if can.sidetone_volume {
             row(ui, "Sidetone level", |ui| {
-                let mut v = new.sidetone_volume.or(st.sidetone_volume).unwrap_or(0);
-                if ui.add(Slider::new(&mut v, 0..=16)).changed() {
+                let id = ui.scope_id().with(("sidetone level", &d.id));
+                let old = new.sidetone_volume.or(st.sidetone_volume).unwrap_or(0);
+                let draft = ui.data_mut(|data| data.remove_temp::<u8>(id));
+                let mut v = draft.unwrap_or(old);
+                let response = ui.add(Slider::new(&mut v, 0..=16));
+                if response.is_pointer_button_down_on() {
+                    ui.data_mut(|data| data.insert_temp(id, v));
+                } else if (response.changed() || draft.is_some()) && v != old {
                     new.sidetone_volume = Some(v);
                 }
             });
         }
         if can.auto_off {
-            row(ui, "Turn off after", |ui| {
-                let mut v = new.auto_off.or(st.auto_off).unwrap_or(0);
-                let options = [(0, "Never"), (10, "10 min"), (20, "20 min"), (30, "30 min"), (60, "1 hour")];
-                if segmented(ui, &mut v, &options) {
-                    new.auto_off = Some(v);
-                }
-                ui.label(soft("of silence"));
-            });
+            auto_off(ui, &mut new, st, d.model.protocol != Protocol::Stinger3);
         }
         if can.voice_prompts {
             row(ui, "Voice prompts", |ui| {
@@ -86,7 +70,43 @@ pub fn show(ui: &mut Ui, c: &mut DeviceConfig, d: &Device, st: &Status) {
     }
 }
 
-pub fn equaliser(ui: &mut Ui, c: &mut DeviceConfig) {
+fn mute(ui: &mut Ui, d: &Device, st: &Status, writable: bool, reason: &str) {
+    if let Some(muted) = st.mic_muted {
+        row(ui, "Microphone", |ui| {
+            if writable {
+                let mut live = !muted;
+                if segmented(ui, &mut live, &[(true, "Live"), (false, "Muted")]) {
+                    d.set_headset(Setting::MicMuted(!live));
+                }
+            } else {
+                ui.label(if muted { "Muted" } else { "Live" });
+                ui.label(soft(reason));
+            }
+            if st.mic_attached == Some(false) {
+                ui.colored_label(WARN, "The microphone is unplugged.");
+            }
+        });
+    }
+}
+
+fn auto_off(ui: &mut Ui, prefs: &mut HeadsetPrefs, st: &Status, one_hour: bool) {
+    row(ui, "Turn off after", |ui| {
+        let mut v = prefs.auto_off.or(st.auto_off);
+        let options = [(Some(0), "Never"), (Some(10), "10 min"), (Some(20), "20 min"),
+            (Some(30), "30 min"), (Some(60), "1 hour")];
+        let count = if one_hour { 5 } else { 4 };
+        if segmented(ui, &mut v, &options[..count]) {
+            prefs.auto_off = v;
+        }
+        if v.is_none() {
+            if let Some(seconds) = st.auto_off_seconds {
+                ui.label(soft(format!("Current setting is {seconds} seconds")));
+            }
+        }
+    });
+}
+
+pub fn equaliser(ui: &mut Ui, c: &mut DeviceConfig, d: &Device) {
     let Some(mut curve) = c.headset.as_ref().and_then(|h| h.equalizer) else {
         ui.label(title("The headset is using its own curve"));
         ui.label(soft(
@@ -99,6 +119,9 @@ pub fn equaliser(ui: &mut Ui, c: &mut DeviceConfig) {
         }
         return;
     };
+    let draft = ui.scope_id().with(("equaliser draft", &d.id));
+    curve = ui.data_mut(|data| data.remove_temp::<[f32; 10]>(draft)).unwrap_or(curve);
+    let mut dragging = false;
     let mut release = false;
     ui.horizontal(|ui| {
         row(ui, "Curve", |ui| {
@@ -134,13 +157,16 @@ pub fn equaliser(ui: &mut Ui, c: &mut DeviceConfig) {
                     let (_, cell) = ui.allocate_space(vec2(74.0, 154.0));
                     let track = egui::Rect::from_center_size(cell.center(), vec2(ui.spacing().interact_size.y, 150.0));
                     let r = ui.put(track, slider).labelled_by(name.id);
+                    dragging |= r.is_pointer_button_down_on();
                     span = Some(span.map_or(r.rect, |s| s.union(r.rect)));
                     let field = DragValue::new(gain)
                         .range(-GAIN_MAX..=GAIN_MAX)
                         .speed(0.1)
                         .fixed_decimals(1)
                         .custom_formatter(|v, _| if v == 0.0 { "0.0".into() } else { format!("{v:+.1}") });
-                    if ui.add_sized([58.0, 28.0], field).labelled_by(name.id).changed() {
+                    let field = ui.add_sized([58.0, 28.0], field).labelled_by(name.id);
+                    dragging |= field.dragged();
+                    if field.changed() {
                         *gain = (*gain / GAIN_STEP).round() * GAIN_STEP;
                     }
                 });
@@ -153,6 +179,10 @@ pub fn equaliser(ui: &mut Ui, c: &mut DeviceConfig) {
         }
     });
     ui.label(soft("Gains in decibels. Large boosts can distort at high volume; lowering the other bands is safer."));
+    if dragging && !release {
+        ui.data_mut(|data| data.insert_temp(draft, curve));
+        return;
+    }
     let prefs = c.headset.get_or_insert_with(Default::default);
     prefs.equalizer = (!release).then_some(curve);
     if *prefs == HeadsetPrefs::default() {

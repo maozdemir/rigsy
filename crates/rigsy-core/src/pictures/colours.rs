@@ -6,6 +6,7 @@ use crate::ShellColour;
 #[serde(rename_all = "lowercase")]
 pub enum PictureColour {
     Black,
+    BlackWhite,
     Blue,
     Grey,
     Pink,
@@ -17,6 +18,7 @@ impl PictureColour {
     pub fn label(self) -> &'static str {
         match self {
             Self::Black => "Black",
+            Self::BlackWhite => "Black and white",
             Self::Blue => "Blue",
             Self::Grey => "Grey",
             Self::Pink => "Pink",
@@ -28,18 +30,28 @@ impl PictureColour {
 
 pub struct PictureSet {
     folder: &'static str,
+    prefix: &'static str,
+    lowercase_black: bool,
     pub colours: &'static [PictureColour],
 }
 
 pub fn for_model(slug: &str) -> Option<PictureSet> {
     use PictureColour::*;
-    let (folder, colours): (_, &'static [_]) = match slug {
-        "cloud-iii-s-wireless" => ("Cloud3SWireless", &[Black, Red, White]),
-        "cloud-iii-wireless" => ("Cloud3Wireless", &[Black, Red]),
-        "cloud-iii" => ("Cloud3", &[Black, Blue, Grey, Pink, Red, White]),
+    let (folder, prefix, colours): (_, _, &'static [_]) = match slug {
+        "cloud-iii-s-wireless" => ("Headsets/Cloud3SWireless", "", &[Black, Red, White]),
+        "cloud-iii-wireless" => ("Headsets/Cloud3Wireless", "", &[Black, Red]),
+        "cloud-iii" => ("Headsets/Cloud3", "", &[Black, Blue, Grey, Pink, Red, White]),
+        "cloud-stinger-3-wireless" | "cloud-stinger-3-wireless-xbox" | "cloud-stinger-3-wireless-ps" =>
+            ("Headsets/CloudStinger3Wireless", "", &[Black, BlackWhite, White]),
+        "cloud-alpha-2-wireless" => ("Headsets/CloudAlpha2Wireless", "Audio_", &[Black]),
+        "cloud-flight-2" | "cloudx-flight-2" => ("Headsets/CloudFlight2", "Audios_", &[Black, White]),
+        "solocast-2" => ("Microphones/SoloCast2", "Audios_", &[Black]),
+        "solocast-2-pro" => ("Microphones/SoloCast2Pro", "Audios_", &[Black]),
+        "flipcast" => ("Microphones/FlipCast", "Audios_", &[Black]),
+        "quadcast-2-s" => ("Microphones/QuadCast2S", "Audios_", &[Black]),
         _ => return None,
     };
-    Some(PictureSet { folder, colours })
+    Some(PictureSet { folder, prefix, colours, lowercase_black: slug == "quadcast-2-s" })
 }
 
 impl PictureSet {
@@ -49,6 +61,7 @@ impl PictureSet {
             .unwrap_or_else(|| {
                 let by_shell = match reported {
                     Some(ShellColour::White) => PictureColour::White,
+                    Some(ShellColour::BlackWhite) => PictureColour::BlackWhite,
                     Some(ShellColour::BlackRed) => PictureColour::Red,
                     Some(
                         ShellColour::BlackBlue | ShellColour::WhiteBlue | ShellColour::BlueBlack,
@@ -63,12 +76,13 @@ impl PictureSet {
                     PictureColour::Black
                 }
             });
-        let file = if colour == PictureColour::Grey {
-            "Gray"
-        } else {
-            colour.label()
+        let file = match colour {
+            PictureColour::Grey => "Gray",
+            PictureColour::BlackWhite => "BlackWhite",
+            PictureColour::Black if self.lowercase_black => "black",
+            _ => colour.label(),
         };
-        format!("/Assets/Headsets/{}/{file}.png", self.folder)
+        format!("/Assets/{}/{}{file}.png", self.folder, self.prefix)
     }
 }
 
@@ -115,4 +129,24 @@ mod tests {
         );
         assert!(for_model("cloud-ii-wireless").is_none());
     }
+    #[test]
+    fn newer_audio_uses_the_correct_picture_names() {
+        for (slug, path) in [
+            ("cloud-stinger-3-wireless", "Headsets/CloudStinger3Wireless/Black.png"),
+            ("cloud-alpha-2-wireless", "Headsets/CloudAlpha2Wireless/Audio_Black.png"),
+            ("cloud-flight-2", "Headsets/CloudFlight2/Audios_Black.png"),
+            ("cloudx-flight-2", "Headsets/CloudFlight2/Audios_Black.png"),
+            ("solocast-2", "Microphones/SoloCast2/Audios_Black.png"),
+            ("solocast-2-pro", "Microphones/SoloCast2Pro/Audios_Black.png"),
+            ("flipcast", "Microphones/FlipCast/Audios_Black.png"),
+            ("quadcast-2-s", "Microphones/QuadCast2S/Audios_black.png"),
+        ] {
+            assert_eq!(for_model(slug).unwrap().path(None, None), format!("/Assets/{path}"));
+        }
+        assert!(for_model("cloud-stinger-3-wireless-ps").unwrap()
+            .path(None, Some(ShellColour::BlackWhite)).ends_with("/BlackWhite.png"));
+        assert!(for_model("cloud-flight-2").unwrap()
+            .path(None, Some(ShellColour::White)).ends_with("/Audios_White.png"));
+    }
+
 }

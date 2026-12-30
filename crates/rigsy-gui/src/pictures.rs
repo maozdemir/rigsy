@@ -65,6 +65,9 @@ impl Pictures {
         let Some(set) = pictures::for_model(d.model.slug) else {
             return;
         };
+        if set.colours.len() < 2 {
+            return;
+        }
         let current = settings
             .picture_colours
             .get(&d.id)
