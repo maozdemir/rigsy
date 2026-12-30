@@ -6,6 +6,7 @@ use crate::protocol::hidpp::{
 
 mod reading;
 mod slot;
+mod slot_scope;
 mod usb;
 use reading::{change_dpi, change_rate, identify, read_battery, read_live};
 use slot::Slot;
@@ -201,7 +202,7 @@ fn publish(
         tx: Mutex::new(tx),
         worker: Mutex::new(None),
     });
-    configure(&device, &shared.profile.lock().unwrap());
+    shared.selection.lock().unwrap().send(&device);
     devices.push(device.clone());
     Some((device, rx))
 }

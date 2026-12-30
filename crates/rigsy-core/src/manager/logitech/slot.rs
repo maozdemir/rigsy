@@ -9,6 +9,9 @@ pub(super) struct Slot {
     pub(super) client: Option<(Arc<Device>, Receiver<Cmd>)>,
     desired: LivePointer,
     pending: LivePointer,
+    scope: slot_scope::Scope,
+    /// Commands kept until the mouse answers again.
+    waiting: Vec<Cmd>,
     reapply: bool,
     misses: u8,
     discovery_retries: u8,
@@ -26,6 +29,8 @@ impl Slot {
             client: None,
             desired: LivePointer::default(),
             pending: LivePointer::default(),
+            scope: slot_scope::Scope::default(),
+            waiting: Vec::new(),
             reapply: false,
             misses: 0,
             discovery_retries: 0,
@@ -127,19 +132,30 @@ impl Slot {
         self.client = publish(shared, &mut devices, path, model, name, status);
         self.desired = LivePointer::default();
         self.pending = LivePointer::default();
+        self.scope = slot_scope::Scope::default();
+        self.waiting.clear();
         self.reapply = false;
         self.live_at = Instant::now() + LIVE;
         self.battery_at = Instant::now() + BATTERY;
     }
 
     pub(super) fn tick(&mut self, io: &mut dyn Transport, now: Instant) {
-        if !self.ready() {
-            return;
-        }
         let Some((device, rx)) = &self.client else {
             return;
         };
         let device = device.clone();
+        self.waiting.extend(rx.try_iter());
+        if !self.ready() {
+            // Nothing can be put back on a mouse that is off, so quitting need not wait.
+            self.waiting.retain(|cmd| match cmd {
+                Cmd::Restore(done) => {
+                    let _ = done.send(());
+                    false
+                }
+                _ => true,
+            });
+            return;
+        }
         let mut status = device.status();
         if self.misses != 0 {
             if now >= self.retry_at {
@@ -150,8 +166,11 @@ impl Slot {
         }
         let mut desired = self.desired;
         let mut retry = LivePointer::default();
-        for cmd in rx.try_iter() {
+        for cmd in std::mem::take(&mut self.waiting) {
             match cmd {
+                Cmd::Scoped(plan) => self.scope.accept(plan),
+                Cmd::Restore(done) => self.scope.restore(done),
+                #[cfg(test)]
                 Cmd::Configure(config, _) => desired = config.live_pointer.unwrap_or_default(),
                 Cmd::RetryLivePointer(values) => {
                     retry.dpi = values.dpi.or(retry.dpi);
@@ -160,6 +179,7 @@ impl Slot {
                 _ => {}
             }
         }
+        desired = self.scope.resolve(&status, self.reapply).unwrap_or(desired);
         let before = std::mem::replace(&mut self.desired, desired);
         if device.model.has_live_pointer() {
             let reapply = std::mem::take(&mut self.reapply);
@@ -191,6 +211,8 @@ impl Slot {
         } else {
             self.refresh(io, now, &mut status, false, false);
         }
+        self.scope.confirm(desired, &status);
+        self.scope.finish();
         *device.status.write().unwrap() = status;
     }
 

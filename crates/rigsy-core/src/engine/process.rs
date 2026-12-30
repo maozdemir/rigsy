@@ -11,15 +11,10 @@ use windows::{
     core::{Result as WinResult, PCWSTR, PWSTR},
     Win32::{
         Foundation::{
-            CloseHandle, ERROR_INSUFFICIENT_BUFFER, ERROR_NO_MORE_FILES, HANDLE, WAIT_OBJECT_0,
+            CloseHandle, HANDLE, WAIT_OBJECT_0,
             WAIT_TIMEOUT,
         },
-        NetworkManagement::IpHelper::{GetExtendedTcpTable, TCP_TABLE_OWNER_PID_LISTENER},
         System::{
-            Diagnostics::ToolHelp::{
-                CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
-                TH32CS_SNAPPROCESS,
-            },
             JobObjects::{
                 CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
                 JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
@@ -231,6 +226,10 @@ fn finish_reaps_a_running_owned_child() {
     let mut child = start(&exe, "/d /c ping.exe -n 30 127.0.0.1", None).unwrap();
     assert!(!child.exited().unwrap());
     child.finish(&AtomicBool::new(true));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !child.exited().unwrap() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(25));
+    }
     assert!(child.exited().unwrap());
 }
 
@@ -346,79 +345,10 @@ fn another_engine(ours: Option<u32>) -> Result<bool, String> {
 }
 
 fn engine_exists(ours: Option<u32>) -> WinResult<bool> {
-    let snapshot = Handle(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)? });
-    let mut entry = PROCESSENTRY32W {
-        dwSize: size_of::<PROCESSENTRY32W>() as u32,
-        ..Default::default()
-    };
-    unsafe { Process32FirstW(snapshot.0, &mut entry)? };
-    loop {
-        let len = entry
-            .szExeFile
-            .iter()
-            .position(|&c| c == 0)
-            .unwrap_or(entry.szExeFile.len());
-        if Some(entry.th32ProcessID) != ours
-            && String::from_utf16_lossy(&entry.szExeFile[..len]).eq_ignore_ascii_case(find::EXE)
-        {
-            return Ok(true);
-        }
-        if let Err(e) = unsafe { Process32NextW(snapshot.0, &mut entry) } {
-            if e.code() == ERROR_NO_MORE_FILES.to_hresult() {
-                return Ok(false);
-            }
-            return Err(e);
-        }
-    }
+    crate::process_snapshot::visit(|pid, name| {
+        Some(pid) != ours && name.eq_ignore_ascii_case(find::EXE)
+    })
 }
 
-struct Listener {
-    port: u16,
-    pid: u32,
-    ipv4: bool,
-}
-
-fn listeners() -> Result<Vec<Listener>, String> {
-    let mut out = Vec::new();
-    // AF_INET and AF_INET6 use the same count header and different row widths.
-    for (family, width, port) in [(2, 6, 2), (23, 14, 5)] {
-        let mut size = 0;
-        let mut words = Vec::<u32>::new();
-        for attempt in 0..4 {
-            let data = (!words.is_empty()).then(|| words.as_mut_ptr().cast());
-            let code = unsafe {
-                GetExtendedTcpTable(
-                    data,
-                    &mut size,
-                    false,
-                    family,
-                    TCP_TABLE_OWNER_PID_LISTENER,
-                    0,
-                )
-            };
-            if code == 0 {
-                let Some((&count, rows)) = words.split_first() else {
-                    break;
-                };
-                out.extend(
-                    rows.chunks_exact(width)
-                        .take(count as usize)
-                        .map(|row| Listener {
-                            port: u16::from_be(row[port] as u16),
-                            pid: row[width - 1],
-                            ipv4: family == 2,
-                        }),
-                );
-                break;
-            }
-            if code != ERROR_INSUFFICIENT_BUFFER.0 || attempt == 3 {
-                return Err(format!(
-                    "Can't check sound engine ports. {}",
-                    io::Error::from_raw_os_error(code as i32)
-                ));
-            }
-            words.resize((size as usize).div_ceil(4), 0);
-        }
-    }
-    Ok(out)
-}
+mod listeners;
+use listeners::{listeners, Listener};

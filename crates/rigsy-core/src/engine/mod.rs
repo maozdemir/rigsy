@@ -159,8 +159,17 @@ pub fn idle_state(demo: bool) -> State {
     }
 }
 
+pub(super) enum Preference {
+    Apply(SoundPrefs),
+}
+
+fn sound_preferences(profile: &Profile) -> SoundPrefs {
+    profile.devices.get(DEVICE).and_then(|d| d.sound.as_ref())
+        .map_or_else(SoundPrefs::neutral, SoundPrefs::effective)
+}
+
 pub struct Engine {
-    desired: mpsc::Sender<SoundPrefs>,
+    desired: mpsc::Sender<Preference>,
     status: Arc<Mutex<Status>>,
     thread: Option<JoinHandle<()>>,
     shutdown: Arc<AtomicBool>,
@@ -199,10 +208,20 @@ impl Engine {
     }
 
     pub fn apply(&self, profile: &Profile) {
-        let sound = profile.devices.get(DEVICE).and_then(|d| d.sound.as_ref());
-        let _ = self
-            .desired
-            .send(sound.map_or_else(SoundPrefs::neutral, SoundPrefs::effective));
+        let _ = self.desired.send(Preference::Apply(sound_preferences(profile)));
+    }
+
+    /// Stop the engine and give its worker time to restore Windows defaults.
+    pub fn restore(&self, _profile: &Profile, timeout: Duration) {
+        self.request_stop();
+        let until = Instant::now() + timeout;
+        while self.thread.as_ref().is_some_and(|worker| !worker.is_finished()) {
+            let remaining = until.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            thread::sleep(remaining.min(Duration::from_millis(5)));
+        }
     }
 
     pub fn status(&self) -> Status {
@@ -215,7 +234,7 @@ impl Engine {
     /// Signals the sound worker and wakes it if it is waiting for preferences.
     pub fn request_stop(&self) {
         if !self.shutdown.swap(true, Ordering::AcqRel) {
-            let _ = self.desired.send(SoundPrefs::neutral());
+            let _ = self.desired.send(Preference::Apply(SoundPrefs::neutral()));
         }
     }
 

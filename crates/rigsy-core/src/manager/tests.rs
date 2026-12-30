@@ -1,4 +1,6 @@
 use super::{worker::headset_questions, *};
+
+mod per_app;
 use crate::{
     effects::Effect,
     profile::Pointer,
@@ -202,7 +204,7 @@ fn assert_sidetone_restored(pid: u16, off: &[u8], on: &[u8], write: &[u8]) {
 fn settle_waits_for_first_universal_link_answer() {
     let shared = Arc::new(Shared::default());
     let (stop, _) = mpsc::channel();
-    let m = Manager { shared, stop, scanner: None };
+    let m = Manager { shared, stop, scanner: None, session: None };
     let radios = ["cloud-alpha-2-wireless", "cloud-flight-2"].map(|slug| {
         let model = catalog::by_slug(slug).unwrap();
         let io = ScriptedAudio::default();

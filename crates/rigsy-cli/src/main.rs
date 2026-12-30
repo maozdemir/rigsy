@@ -54,6 +54,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// List apps and their own settings in the active profile.
+    Apps,
     /// List connected devices.
     List,
     /// List every supported model and what works on it.
@@ -137,6 +139,9 @@ struct PointerArgs {
     /// Polling rate in Hz, from the mouse’s supported choices.
     #[arg(long)]
     poll_rate: Option<u16>,
+    /// Edit an existing app scope for the Pulsefire Dart.
+    #[arg(long)]
+    app: Option<String>,
     /// Also store the settings in the mouse's own memory.
     #[arg(long)]
     save: bool,
@@ -217,6 +222,7 @@ fn main() -> Result<()> {
         m
     };
     match cli.command {
+        Command::Apps => list_apps(&open_store()?)?,
         Command::List => list(&connect()),
         Command::Models => models(),
         Command::Battery => battery(&connect()),

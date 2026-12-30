@@ -10,6 +10,8 @@ pub enum StoreError {
     Exists(String),
     #[error("there is no profile named \"{0}\"")]
     Missing(String),
+    #[error("{path}: {warning}")]
+    AppWarning { path: PathBuf, warning: String },
     #[error("{0}")]
     Refused(String),
 }
@@ -43,7 +45,7 @@ impl Store {
         self.dir.join("profiles").join(format!("{}.toml", slug(name)))
     }
 
-    /// All readable profiles by name, plus a message for each unreadable file.
+    /// Readable profiles by name, plus unreadable files and app warnings.
     pub fn load_all(&self) -> (Vec<Profile>, Vec<StoreError>) {
         let (mut ok, mut bad) = (Vec::new(), Vec::new());
         let Ok(entries) = fs::read_dir(self.dir.join("profiles")) else {
@@ -52,7 +54,11 @@ impl Store {
         for path in entries.flatten().map(|e| e.path()) {
             if path.extension().is_some_and(|e| e == "toml") {
                 match read_profile(&path) {
-                    Ok(p) => ok.push(p),
+                    Ok(p) => {
+                        bad.extend(crate::apps::warnings(&p).into_iter()
+                            .map(|warning| StoreError::AppWarning { path: path.clone(), warning }));
+                        ok.push(p);
+                    }
                     Err(e) => bad.push(e),
                 }
             }
@@ -207,6 +213,9 @@ pub fn read_profile(path: &Path) -> Result<Profile, StoreError> {
         fs::read_to_string(path).map_err(|source| StoreError::Io { path: path.into(), source })?;
     let invalid = |reason: String| StoreError::Invalid { path: path.into(), reason };
     let mut p: Profile = toml::from_str(&text).map_err(|e| invalid(e.message().into()))?;
+    let raw: toml::Table = toml::from_str(&text).map_err(|e| invalid(e.message().into()))?;
+    let known = toml::Table::try_from(&p).map_err(|e| invalid(e.to_string()))?;
+    p.extra = preservation::unknown(raw, &known);
     let headset_gains = p.devices.values_mut()
         .filter_map(|d| d.headset.as_mut()?.equalizer.as_mut())
         .flatten();
@@ -223,17 +232,30 @@ pub fn read_profile(path: &Path) -> Result<Profile, StoreError> {
 pub fn save_profile(path: &Path, p: &Profile) -> Result<(), StoreError> {
     p.validate().map_err(StoreError::Refused)?;
     match path.symlink_metadata() {
-        Ok(_) => { read_profile(path)?; }
+        Ok(_) if read_profile(path)? == *p => return Ok(()),
+        Ok(_) => {}
         Err(source) if source.kind() == io::ErrorKind::NotFound => {}
         Err(source) => return Err(StoreError::Io { path: path.into(), source }),
     }
-    write(path, p)
+    if p.extra.is_empty() {
+        return write(path, p);
+    }
+    let mut known = toml::Table::try_from(p).map_err(|e| StoreError::Refused(e.to_string()))?;
+    preservation::keep(&mut known, &p.extra);
+    let text = toml::to_string_pretty(&known).map_err(|e| StoreError::Refused(e.to_string()))?;
+    let merged: Profile = toml::from_str(&text).map_err(|e| StoreError::Refused(e.to_string()))?;
+    merged.validate().map_err(StoreError::Refused)?;
+    write_text(path, text)
 }
 
 /// Writes next to the target and renames, so a crash cannot leave half a file.
 pub fn write<T: Serialize>(path: &Path, value: &T) -> Result<(), StoreError> {
     let text = toml::to_string_pretty(value)
         .map_err(|e| StoreError::Invalid { path: path.into(), reason: e.to_string() })?;
+    write_text(path, text)
+}
+
+fn write_text(path: &Path, text: String) -> Result<(), StoreError> {
     let io = |source| StoreError::Io { path: path.into(), source };
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(io)?;

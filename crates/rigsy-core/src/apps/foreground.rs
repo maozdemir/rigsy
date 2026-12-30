@@ -1,0 +1,41 @@
+use std::time::{Duration, Instant};
+
+use super::{AppInfo, Foreground};
+
+#[cfg(windows)]
+mod windows;
+
+pub struct ForegroundEvent {
+    pub at: Duration,
+    pub foreground: Foreground,
+}
+
+/// Foreground events use elapsed time from the instant passed to `watch_foreground`.
+pub trait ForegroundSource: Send {
+    fn available(&self) -> bool;
+    fn drain(&mut self) -> Vec<ForegroundEvent>;
+    fn suggestions(&self) -> Vec<AppInfo>;
+}
+
+pub fn watch_foreground(start: Instant) -> Box<dyn ForegroundSource> {
+    #[cfg(windows)]
+    if let Ok(watch) = windows::Watch::start(start) {
+        return Box::new(watch);
+    }
+    let _ = start;
+    Box::new(Unavailable)
+}
+
+struct Unavailable;
+
+impl ForegroundSource for Unavailable {
+    fn available(&self) -> bool {
+        false
+    }
+    fn drain(&mut self) -> Vec<ForegroundEvent> {
+        Vec::new()
+    }
+    fn suggestions(&self) -> Vec<AppInfo> {
+        Vec::new()
+    }
+}

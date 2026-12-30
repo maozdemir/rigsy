@@ -38,104 +38,12 @@ const KEEPALIVE: Duration = Duration::from_millis(60);
 const ASK_EVERY: Duration = Duration::from_secs(10);
 const RESCAN_EVERY: Duration = Duration::from_secs(3);
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Link {
-    /// Open and answering, or at least accepting writes.
-    Ready,
-    /// The dongle is here but the device itself is off or out of range.
-    Asleep,
-    /// The operating system will not let us open it.
-    Blocked(String),
-    Failed(String),
-}
-
-/// What is currently known about a device.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Status {
-    pub link: Link,
-    /// A wireless Universal dongle starts asleep until it reports its link.
-    pub awaiting_link: bool,
-    pub battery: Option<u8>,
-    pub shell_colour: Option<ShellColour>,
-    pub charging: Option<bool>,
-    pub mic_muted: Option<bool>,
-    pub mic_attached: Option<bool>,
-    pub sidetone: Option<bool>,
-    pub sidetone_volume: Option<u8>,
-    pub auto_off: Option<u8>,
-    pub voice_prompts: Option<bool>,
-    pub surround: Option<bool>,
-    pub firmware: Option<String>,
-    pub secondary_firmware: Option<u16>,
-    pub feature_bits: Option<u32>,
-    pub device_profile: Option<u8>,
-    pub audio: Option<AudioBlock>,
-    pub polar_pattern: Option<crate::protocol::quadcast::PolarPattern>,
-    pub monitor_balance: Option<u8>,
-    pub balance_status: Option<u8>,
-    pub audio_warning: Option<&'static str>,
-    pub audio_write_locked: bool,
-    pub auto_off_seconds: Option<u32>,
-    pub low_battery: bool,
-    pub battery_details: Option<BatteryDetails>,
-    /// DPI stages read back from the mouse's memory.
-    pub stored_stages: Option<[(u16, Rgb); STAGES]>,
-    pub active_stage: Option<u8>,
-    pub live_pointer: LivePointerStatus,
-    /// Counts completed saves to on-board memory.
-    pub saves: u32,
-    /// The colours showing now, in layout order; empty while Rigsy is not
-    /// controlling the lights.
-    pub frame: Vec<Rgb>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct BatteryDetails {
-    pub charging: u8,
-    pub temperature: i16,
-    pub voltage: u16,
-    pub low_threshold: u8,
-}
-
-impl Status {
-    fn new(link: Link) -> Self {
-        Status {
-            awaiting_link: link == Link::Asleep,
-            link,
-            battery: None,
-            shell_colour: None,
-            charging: None,
-            mic_muted: None,
-            mic_attached: None,
-            sidetone: None,
-            sidetone_volume: None,
-            auto_off: None,
-            voice_prompts: None,
-            surround: None,
-            firmware: None,
-            secondary_firmware: None,
-            feature_bits: None,
-            device_profile: None,
-            audio: None,
-            polar_pattern: None,
-            monitor_balance: None,
-            balance_status: None,
-            audio_warning: None,
-            audio_write_locked: false,
-            auto_off_seconds: None,
-            low_battery: false,
-            battery_details: None,
-            stored_stages: None,
-            active_stage: None,
-            live_pointer: LivePointerStatus::default(),
-            saves: 0,
-            frame: Vec::new(),
-        }
-    }
-}
 
 enum Cmd {
+    #[cfg(test)]
     Configure(Box<DeviceConfig>, Vec<Macro>),
+    Scoped(Box<scoped::Plan>),
+    Restore(Sender<()>),
     Headset(Setting),
     SaveOnboard,
     RetryLivePointer(LivePointer),
@@ -187,8 +95,11 @@ impl Device {
     }
 
     fn alive(&self) -> bool {
-        self.status.read().unwrap().audio_write_locked
-            || self.worker.lock().unwrap().as_ref().is_some_and(|w| !w.is_finished())
+        self.status.read().unwrap().audio_write_locked || self.worker_running()
+    }
+
+    fn worker_running(&self) -> bool {
+        self.worker.lock().unwrap().as_ref().is_some_and(|w| !w.is_finished())
     }
 
     fn stop(&self) {
@@ -251,7 +162,8 @@ struct Shared {
     devices: Mutex<Vec<Arc<Device>>>,
     unrecognised: Mutex<Vec<Unrecognised>>,
     problem: Mutex<Option<String>>,
-    profile: Mutex<Profile>,
+    selection: Mutex<scoped::Selection>,
+    closing: AtomicBool,
     scanned: AtomicBool,
     pending_endpoints: AtomicUsize,
 }
@@ -260,6 +172,8 @@ pub struct Manager {
     shared: Arc<Shared>,
     stop: Sender<()>,
     scanner: Option<JoinHandle<()>>,
+    #[cfg(windows)]
+    session: Option<session::Window>,
 }
 
 impl Manager {
@@ -292,7 +206,11 @@ impl Manager {
                 }
             }
         });
-        Manager { shared, stop, scanner: Some(scanner) }
+        Manager {
+            shared, stop, scanner: Some(scanner),
+            #[cfg(windows)]
+            session: None,
+        }
     }
 
     /// Whether the first scan has finished.
@@ -338,33 +256,98 @@ impl Manager {
 
     /// Makes `profile` current for every device, now and when plugged in later.
     pub fn apply(&self, profile: &Profile) {
+        self.apply_scoped(profile, profile);
+    }
+
+    /// Apply a resolved app profile with the Everywhere profile it inherits.
+    pub fn apply_scoped(&self, everywhere: &Profile, desired: &Profile) {
         let devices = self.shared.devices.lock().unwrap();
-        *self.shared.profile.lock().unwrap() = profile.clone();
-        for d in devices.iter() {
-            configure(d, profile);
+        if self.shared.closing.load(Ordering::Acquire) {
+            return;
+        }
+        let mut selection = self.shared.selection.lock().unwrap();
+        if selection.profiles.as_ref().is_some_and(|(base, want)|
+            base.devices == everywhere.devices && base.macros == everywhere.macros
+                && want.devices == desired.devices && want.macros == desired.macros)
+        {
+            return;
+        }
+        selection.profiles = Some((everywhere.clone(), desired.clone()));
+        for device in devices.iter() {
+            selection.send(device);
         }
     }
 
     /// Shows a lighting setup without making it part of the profile.
     pub fn preview(&self, id: &str, lighting: Lighting) {
-        let mut p = self.shared.profile.lock().unwrap().clone();
-        p.devices.entry(id.into()).or_default().lighting = Some(lighting);
-        self.apply(&p);
+        let profiles = self.shared.selection.lock().unwrap().profiles.clone();
+        let (base, mut desired) = profiles.unwrap_or_default();
+        desired.devices.entry(id.into()).or_default().lighting = Some(lighting.clone());
+        let mut base = base;
+        // A preview outside app switching also becomes the current lighting.
+        base.devices.entry(id.into()).or_default().lighting = Some(lighting);
+        self.apply_scoped(&base, &desired);
     }
+
+    /// Listen for Windows sign-out when running in a GUI application.
+    #[cfg(windows)]
+    pub fn watch_session_end(&mut self) -> std::io::Result<()> {
+        if self.session.is_none() {
+            self.session = Some(session::Window::start(Arc::downgrade(&self.shared))?);
+        }
+        Ok(())
+    }
+
+    /// Restore connected devices before stopping, with one deadline for the
+    /// scanner and all workers together.
+    pub fn shutdown(&mut self) {
+        let Some(scanner) = self.scanner.take() else { return };
+        let until = Instant::now() + Duration::from_secs(2);
+        let devices = restore_devices(&self.shared, until);
+        let _ = self.stop.send(());
+        for device in &devices {
+            device.send(Cmd::Stop);
+        }
+        while Instant::now() < until
+            && (!scanner.is_finished() || devices.iter().any(|device| {
+                !device.status.read().unwrap().audio_write_locked && device.worker_running()
+            }))
+        {
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+fn restore_devices(shared: &Shared, until: Instant) -> Vec<Arc<Device>> {
+    let devices = {
+        let devices = shared.devices.lock().unwrap();
+        shared.closing.store(true, Ordering::Release);
+        let mut selection = shared.selection.lock().unwrap();
+        if let Some((base, desired)) = &mut selection.profiles {
+            desired.clone_from(base);
+        }
+        devices.clone()
+    };
+    let pending: Vec<_> = devices.iter()
+        .filter(|device| !device.status.read().unwrap().audio_write_locked)
+        .map(|device| {
+            let (done, result) = mpsc::channel();
+            device.send(Cmd::Restore(done));
+            result
+        }).collect();
+    for result in pending {
+        let _ = result.recv_timeout(until.saturating_duration_since(Instant::now()));
+    }
+    devices
 }
 
 impl Drop for Manager {
     fn drop(&mut self) {
-        let _ = self.stop.send(());
-        if let Some(s) = self.scanner.take() {
-            let _ = s.join();
-        }
-        for d in self.devices() {
-            d.stop();
-        }
+        self.shutdown();
     }
 }
 
+#[cfg(test)]
 fn configure(d: &Device, p: &Profile) {
     let c = p.devices.get(&d.id).cloned().unwrap_or_default();
     d.send(Cmd::Configure(Box::new(c), p.macros.clone()));
@@ -377,13 +360,14 @@ fn add(shared: &Shared, model: &'static Model, path: String, link: Result<Box<dy
         .find(|id| !devices.iter().any(|d| d.id == *id))
         .expect("unbounded range");
     let device = Device::spawn(id, model, path, link);
-    configure(&device, &shared.profile.lock().unwrap());
+    shared.selection.lock().unwrap().send(&device);
     devices.push(device);
     devices.sort_by_key(|d| catalog::MODELS.iter().position(|m| m.slug == d.model.slug));
 }
 
 mod logitech;
 mod scan;
+mod scoped;
 mod worker;
 #[cfg(test)]
 mod tests;
@@ -391,3 +375,9 @@ mod tests;
 pub use logitech::LivePointerStatus;
 use scan::{scan_demo, scan_usb, Speaks};
 use worker::Worker;
+
+mod status;
+pub use status::{BatteryDetails, Link, Status};
+
+#[cfg(windows)]
+mod session;

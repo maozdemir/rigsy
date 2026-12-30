@@ -173,22 +173,24 @@ impl App {
         let y = ui.cursor().min.y - 8.0;
         ui.painter().hline(area.x_range(), y, Stroke::new(1.0, LINE));
 
-        let profile_name = self.list[self.current].name.as_str();
         let mut macros = self.list[self.current].macros.clone();
         let mut edit = None;
+        let mut pointer_error = None;
         egui::ScrollArea::vertical().id_salt(self.tab as u8).auto_shrink(false).show(ui, |ui| {
             egui::Frame::new().inner_margin(egui::Margin::symmetric(22, 10)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 match self.tab {
                     Tab::Lighting => lighting::show(ui, &mut self.light, &mut config, d.model.layout()),
                     Tab::Sensitivity if d.model.has_live_pointer() => {
-                        live_pointer::show(ui, &mut config, d, &st, profile_name);
+                        live_pointer::show(ui, &mut config, d, &st, &self.list[self.current].name);
                     }
                     Tab::Battery => {
                         ui.label(title(rail_state(&st)));
                     }
                     Tab::Sensitivity => {
-                        pointer::sensitivity(ui, &mut config, &st, d.model.slug.contains("wireless"))
+                        pointer_error = pointer::scoped_sensitivity(
+                            ui, &mut self.list[self.current], &mut config, d, &st,
+                        ).err();
                     }
                     Tab::Buttons => self.lit = pointer::buttons(ui, &mut config, &macros),
                     Tab::Macros => edit = pointer::macros(ui, &mut self.macro_ui, &mut macros),
@@ -211,6 +213,9 @@ impl App {
             });
         });
 
+        if let Some(error) = pointer_error {
+            self.say(error.to_string(), true);
+        }
         let profile = &mut self.list[self.current];
         if config != before {
             if config == DeviceConfig::default() {

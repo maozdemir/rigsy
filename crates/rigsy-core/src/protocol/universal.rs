@@ -134,10 +134,11 @@ impl CheckedAudio {
         block.checked().then_some(Self(block))
     }
 
-    pub(crate) fn change(&self, setting: Setting) -> Option<Report> {
+    pub(crate) fn change(&self, setting: Setting, explicit: bool) -> Option<Report> {
         use AudioField::*;
         let Setting::Filters(value @ 0..=3) = setting else { return None };
-        if self.0.value(Filters)? == value {
+        let current = self.0.value(Filters)?;
+        if current == value && !explicit {
             return None;
         }
         let fields = [

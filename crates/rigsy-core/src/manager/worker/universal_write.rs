@@ -2,7 +2,7 @@ use super::*;
 use crate::protocol::universal::CheckedAudio;
 
 impl Worker {
-    pub(super) fn apply_audio_setting(&mut self, setting: Setting) {
+    pub(super) fn apply_audio_setting(&mut self, setting: Setting, explicit: bool) {
         if self.audio_reply_unconfirmed {
             self.audio_warning("An earlier audio request went unanswered. Audio changes are disabled.", true);
             return;
@@ -14,7 +14,7 @@ impl Worker {
                 return;
             }
         };
-        let Some(report) = before.change(setting) else { return };
+        let Some(report) = before.change(setting, explicit) else { return };
         let verified = self.io.send(&report).is_ok()
             && self.fresh_audio().is_ok_and(|reply| {
                 reply.is_some_and(|after| before.verified(setting, &after))

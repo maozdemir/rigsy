@@ -51,6 +51,26 @@ fn reads_fresh_full_block_and_verifies_the_one_change() {
 }
 
 #[test]
+fn only_an_explicit_command_repeats_a_fresh_matching_filter() {
+    for explicit in [true, false] {
+        let (mut w, log) = worker([answer(4, 2, 1), answer(4, 2, 1)]);
+        if explicit {
+            w.act(Cmd::Headset(Setting::Filters(2))).unwrap();
+        } else {
+            let config = DeviceConfig {
+                headset: Some(HeadsetPrefs { filters: Some(2), ..Default::default() }),
+                ..Default::default()
+            };
+            w.configure(config, Vec::new()).unwrap();
+        }
+        let writes = log.lock().unwrap().iter()
+            .filter(|r| r.bytes.starts_with(&[0x60, 1]))
+            .count();
+        assert_eq!(writes, usize::from(explicit));
+    }
+}
+
+#[test]
 fn rejects_short_implausible_and_unconfirmed_replies() {
     for bad in [
         answer(4, 0, 0)[..28].to_vec(), answer(4, 4, 1), answer(4, 2, 2),

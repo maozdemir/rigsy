@@ -2,9 +2,10 @@
 
 use eframe::egui::{self, DragValue, Slider, Ui};
 use rigsy_core::{
+    apps::{self, EditError, Scope},
     keys,
     manager::{Device, Status},
-    profile::{DeviceConfig, Pointer},
+    profile::{DeviceConfig, Pointer, PointerFields, Profile},
     protocol::dart::{
         Binding, Button, Buttons, Click, Macro, Media, OnboardEffect, PollRate, Repeat, Step,
         DPI_MAX, DPI_MIN, DPI_STEP, MAX_DELAY_MS, MAX_EVENTS,
@@ -16,7 +17,41 @@ use crate::{
     widgets::{icon_button, primary, row, segmented, swatch, toggle, Icon},
 };
 
-pub fn sensitivity(ui: &mut Ui, c: &mut DeviceConfig, st: &Status, wireless: bool) {
+pub fn scoped_sensitivity(
+    ui: &mut Ui, profile: &mut Profile, config: &mut DeviceConfig, device: &Device, status: &Status,
+) -> Result<(), EditError> {
+    let scope_id = ui.scope_id().with((&profile.name, &device.id, "pointer scope"));
+    let mut app = ui.data(|data| data.get_temp::<String>(scope_id))
+        .filter(|name| profile.app_settings.iter().any(|app| app.name == *name));
+    if !profile.app_settings.is_empty() {
+        egui::ComboBox::from_id_salt(scope_id)
+            .selected_text(app.as_deref().unwrap_or("Everywhere"))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut app, None, "Everywhere");
+                for entry in &profile.app_settings {
+                    ui.selectable_value(&mut app, Some(entry.name.clone()), &entry.name);
+                }
+            });
+    }
+    let wireless = device.model.slug.contains("wireless");
+    if let Some(app) = app {
+        ui.data_mut(|data| data.insert_temp(scope_id, app.clone()));
+        let scope = Scope::App(app);
+        let mut edit = apps::effective(profile, &scope)?;
+        let config = edit.devices.entry(device.id.clone()).or_default();
+        let before = config.clone();
+        sensitivity(ui, config, status, wireless);
+        if *config != before {
+            apps::set_for(profile, &scope, &edit)?;
+        }
+    } else {
+        ui.data_mut(|data| data.remove::<String>(scope_id));
+        sensitivity(ui, config, status, wireless);
+    }
+    Ok(())
+}
+
+fn sensitivity(ui: &mut Ui, c: &mut DeviceConfig, st: &Status, wireless: bool) {
     let Some(p) = &mut c.pointer else {
         ui.label(title("Using the mouse's stored DPI and polling rate"));
         ui.label(soft("This profile doesn't change them. Take over to set your own."));
@@ -32,9 +67,11 @@ pub fn sensitivity(ui: &mut Ui, c: &mut DeviceConfig, st: &Status, wireless: boo
                 p.active_stage = usize::from(a);
             }
             c.pointer = Some(p);
+            c.pointer_fields = Some(PointerFields { dpi: true, ..Default::default() });
         }
         return;
     };
+    let before = p.clone();
     let mut release = false;
     ui.horizontal(|ui| {
         ui.label(title("DPI stages"));
@@ -99,6 +136,14 @@ pub fn sensitivity(ui: &mut Ui, c: &mut DeviceConfig, st: &Status, wireless: boo
     }
     if release {
         c.pointer = None;
+        c.pointer_fields = None;
+    } else {
+        let edited = PointerFields {
+            dpi: p.stages != before.stages || p.active_stage != before.active_stage,
+            poll_rate: p.poll_rate != before.poll_rate,
+            low_battery_warning: p.low_battery_warning != before.low_battery_warning,
+        };
+        c.mark_pointer_fields(edited);
     }
 }
 

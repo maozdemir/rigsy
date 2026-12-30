@@ -12,6 +12,7 @@ extern crate self as windows_core;
 #[cfg(windows)]
 use windows::core::{Interface, IUnknown, IUnknownImpl, RuntimeName, GUID};
 
+pub mod apps;
 pub mod autoswitch;
 pub mod catalog;
 pub mod color;
@@ -21,6 +22,8 @@ pub mod keys;
 pub mod layout;
 pub mod manager;
 pub mod pictures;
+#[cfg(windows)]
+mod process_snapshot;
 pub mod profile;
 pub mod protocol;
 mod shell_colour;
