@@ -9,6 +9,7 @@ mod profiles;
 mod sound;
 mod stage;
 mod theme;
+mod ui;
 mod updates;
 mod widgets;
 
@@ -68,10 +69,25 @@ fn main() -> anyhow::Result<()> {
 
 fn run() -> anyhow::Result<Option<(Verified, bool)>> {
     let (mut demo, mut config) = (false, None);
-    let mut args = std::env::args_os().skip(1);
+    let mut args = std::env::args_os().skip(1).peekable();
+    let mut gallery = None;
     while let Some(a) = args.next() {
         match a.to_str() {
             Some("--demo") => demo = true,
+            // A device-free demo for photographing the shared controls.
+            Some("--gallery") => {
+                gallery = Some(match args.peek().and_then(|arg| arg.to_str()) {
+                    Some("light") => {
+                        args.next();
+                        egui::ThemePreference::Light
+                    }
+                    Some("dark") => {
+                        args.next();
+                        egui::ThemePreference::Dark
+                    }
+                    _ => egui::ThemePreference::System,
+                });
+            }
             Some("--config") => {
                 config = Some(PathBuf::from(args.next().ok_or_else(|| anyhow::anyhow!("--config needs a folder"))?))
             }
@@ -82,10 +98,7 @@ fn run() -> anyhow::Result<Option<(Verified, bool)>> {
             _ => anyhow::bail!("unknown option {}\n\n{USAGE}", a.to_string_lossy()),
         }
     }
-    // Demo edits stay out of the real configuration unless asked for.
-    let relaunch = config.is_none();
-    let dir = Store::config_dir(config, demo)?;
-    let options = eframe::NativeOptions {
+    let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Rigsy")
             .with_app_id("rigsy")
@@ -94,6 +107,19 @@ fn run() -> anyhow::Result<Option<(Verified, bool)>> {
             .with_min_inner_size([940.0, 640.0]),
         ..Default::default()
     };
+    if let Some(preference) = gallery {
+        options.viewport = options.viewport.with_min_inner_size([420.0, 480.0]);
+        eframe::run_native(
+            "rigsy-gallery",
+            options,
+            Box::new(move |cc| Ok(Box::new(ui::gallery::Gallery::new(&cc.egui_ctx, preference)))),
+        )
+        .map_err(|e| anyhow::anyhow!("could not open a window: {e}"))?;
+        return Ok(None);
+    }
+    // Demo edits stay out of the real configuration unless asked for.
+    let relaunch = config.is_none();
+    let dir = Store::config_dir(config, demo)?;
     let pending_install = Arc::new(Mutex::new(None));
     let install_on_exit = pending_install.clone();
     eframe::run_native(
@@ -101,6 +127,8 @@ fn run() -> anyhow::Result<Option<(Verified, bool)>> {
         options,
         Box::new(move |cc| {
             theme::install(&cc.egui_ctx);
+            ui::install(&cc.egui_ctx);
+            cc.egui_ctx.set_theme(egui::ThemePreference::System);
             Ok(Box::new(App::new(demo, dir, install_on_exit, &cc.egui_ctx)))
         }),
     )
