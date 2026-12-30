@@ -57,6 +57,7 @@ impl DefaultAudio for FakeLink {
         let id = fake.output.as_ref().unwrap().defaults(direction).defaults[role];
         let name = match id {
             "" => return Ok(None),
+            "unreadable" => return Err("No friendly name".into()),
             "spatial" => "NGENUITY - 8 Channel Spatial (HyperX Virtual Audio Device)",
             "chat" => "NGENUITY - Chat (HyperX Virtual Audio Device)",
             _ => id,
@@ -509,4 +510,15 @@ fn starts_without_a_headset_microphone_or_a_default_input() {
     worker.tick(now + Duration::from_secs(1));
     assert_mics(&fake, &[]);
     assert!(!path.exists());
+}
+
+#[test]
+fn an_unreadable_microphone_does_not_block_starting() {
+    let (_dir, fake, path) = fixture();
+    set_mics(&fake, |mics| mics.defaults[0] = "unreadable");
+    let mut worker = TestWorker::new(fake.clone());
+    worker.set(bass(2.0), Instant::now());
+    assert!(matches!(worker.status.state, State::Running { .. }));
+    let saved = fs::read_to_string(&path).unwrap();
+    assert!(saved.contains(ORIGINAL[0]) && saved.contains(ORIGINAL_MICS[1]));
 }

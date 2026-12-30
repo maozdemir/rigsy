@@ -54,12 +54,11 @@ pub(super) fn remember(
     {
         for (role, (id, restored)) in ids.iter_mut().zip(restored).enumerate() {
             if restored {
-                *id = match audio.default_endpoint(direction, role)? {
-                    Some(current) if is_virtual(&current.name) => {
-                        audio.headset_endpoint(direction)?.unwrap_or_default()
-                    }
-                    Some(current) => current.id,
-                    None => String::new(),
+                *id = match (current_id(audio, direction, role), direction) {
+                    (Ok(id), _) => id,
+                    // A broken microphone must not keep the sound from starting.
+                    (Err(_), Direction::Capture) => String::new(),
+                    (Err(e), Direction::Render) => return Err(e),
                 };
             }
         }
@@ -79,6 +78,20 @@ pub(super) fn remember(
     write().map_err(|e| {
         let _ = fs::remove_file(&staging);
         format!("Can't save the Windows sound defaults. {e}")
+    })
+}
+
+fn current_id(
+    audio: &mut dyn DefaultAudio,
+    direction: Direction,
+    role: usize,
+) -> Result<String, String> {
+    Ok(match audio.default_endpoint(direction, role)? {
+        Some(current) if is_virtual(&current.name) => {
+            audio.headset_endpoint(direction)?.unwrap_or_default()
+        }
+        Some(current) => current.id,
+        None => String::new(),
     })
 }
 
