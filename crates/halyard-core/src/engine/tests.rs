@@ -121,10 +121,10 @@ impl Launcher for FakeLink {
         f.crashed = false;
         Ok(Box::new(self.clone()))
     }
-    fn output_journal(&self) -> Option<PathBuf> {
+    fn audio_journal(&self) -> Option<PathBuf> {
         self.lock().unwrap().output.as_ref().map(|out| out.path.clone())
     }
-    fn output_audio(&mut self) -> Result<&mut dyn OutputAudio, String> {
+    fn default_audio(&mut self) -> Result<&mut dyn DefaultAudio, String> {
         Ok(self)
     }
 }
@@ -158,8 +158,12 @@ impl Transport for FakeTransport {
         let mut fake = self.0.lock().unwrap();
         fake.events.push(Event::Call(req.clone()));
         fake.timeouts.push((req.clone(), wait.timeout));
-        if let (Request::Start, Some(out)) = (&req, &mut fake.output) {
-            out.switch_to_virtual();
+        if let Some(audio) = &mut fake.output {
+            match req {
+                Request::Start => audio.render.switch_to_virtual(),
+                Request::MicSuppression(true) => audio.capture.switch_to_virtual_mic(),
+                _ => {}
+            }
         }
         if let Some((after, shutdown)) = &fake.shutdown_after {
             if *after == req {

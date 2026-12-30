@@ -36,7 +36,7 @@ use windows::{
 };
 
 use super::{
-    check_shutdown, endpoint, find, link::Link, Child, Endpoints, Launcher, OutputAudio, Transport,
+    check_shutdown, endpoint, find, link::Link, Child, DefaultAudio, Endpoints, Launcher, Transport,
     POLL,
 };
 
@@ -93,11 +93,11 @@ impl Launcher for Windows {
         self.discovery()?.discover().map_err(|e| format!("Can't list Windows audio devices. {e}"))
     }
 
-    fn output_journal(&self) -> Option<PathBuf> {
+    fn audio_journal(&self) -> Option<PathBuf> {
         Some(engine_dir()?.join("output.toml"))
     }
 
-    fn output_audio(&mut self) -> Result<&mut dyn OutputAudio, String> {
+    fn default_audio(&mut self) -> Result<&mut dyn DefaultAudio, String> {
         Ok(self.discovery()?)
     }
 

@@ -26,8 +26,8 @@ use windows::{
 };
 
 use super::{
-    output::{is_virtual, Output, ROLE_COUNT},
-    policy_config, Endpoints, OutputAudio,
+    output::{is_virtual, DefaultAudio, DefaultEndpoint, Direction, ROLE_COUNT},
+    policy_config, Endpoints,
 };
 
 const SPATIAL: &str = "NGENUITY - 8 Channel Spatial";
@@ -77,37 +77,41 @@ impl Discovery {
                         .strip_prefix(SPATIAL)
                         .is_some_and(|s| s.starts_with(" ("))
             }),
-            output: headset_render(&render).map(|e| e.name.clone()),
-            input: cloud(capture.iter()).map(|e| e.name.clone()),
+            output: headset(&render).map(|e| e.name.clone()),
+            input: headset(&capture).map(|e| e.name.clone()),
         })
     }
 }
 
-impl OutputAudio for Discovery {
-    fn default_output(&self, role: usize) -> Result<Option<Output>, String> {
+impl DefaultAudio for Discovery {
+    fn default_endpoint(
+        &self,
+        direction: Direction,
+        role: usize,
+    ) -> Result<Option<DefaultEndpoint>, String> {
         // SAFETY: The enumerator and returned device belong to this COM apartment.
         unsafe {
-            let dev = match self.enumerator.GetDefaultAudioEndpoint(eRender, ROLES[role]) {
+            let dev = match self.enumerator.GetDefaultAudioEndpoint(flow(direction), ROLES[role]) {
                 Ok(dev) => dev,
                 Err(e) if e.code() == ERROR_NOT_FOUND.to_hresult() => return Ok(None),
                 Err(e) => return Err(e.to_string()),
             };
             let id = owned_string(dev.GetId().map_err(|e| e.to_string())?)
-                .ok_or("Windows did not report the default output ID.")?;
+                .ok_or("Windows did not report the default audio device ID.")?;
             let store = dev.OpenPropertyStore(STGM_READ).map_err(|e| e.to_string())?;
             let name = property(&store, &PKEY_Device_FriendlyName)
-                .ok_or("Windows did not report the default output name.")?;
-            Ok(Some(Output { id, name }))
+                .ok_or("Windows did not report the default audio device name.")?;
+            Ok(Some(DefaultEndpoint { id, name }))
         }
     }
 
-    fn headset_output(&mut self) -> Result<Option<String>, String> {
-        let render = active(&self.enumerator, eRender, &mut self.usb_ids)
+    fn headset_endpoint(&mut self, direction: Direction) -> Result<Option<String>, String> {
+        let endpoints = active(&self.enumerator, flow(direction), &mut self.usb_ids)
             .map_err(|e| e.to_string())?;
-        Ok(headset_render(&render).and_then(|e| e.id.clone()))
+        Ok(headset(&endpoints).and_then(|e| e.id.clone()))
     }
 
-    fn active_output(&self, id: &str) -> Result<bool, String> {
+    fn active_endpoint(&self, direction: Direction, id: &str) -> Result<bool, String> {
         // SAFETY: The endpoint ID lives through GetDevice, and the returned COM
         // interfaces are only used in the discovery worker's apartment.
         unsafe {
@@ -117,13 +121,25 @@ impl OutputAudio for Discovery {
                 Err(e) => return Err(e.to_string()),
             };
             let endpoint: IMMEndpoint = dev.cast().map_err(|e| e.to_string())?;
-            Ok(endpoint.GetDataFlow().map_err(|e| e.to_string())? == eRender
+            Ok(endpoint.GetDataFlow().map_err(|e| e.to_string())? == flow(direction)
                 && dev.GetState().map_err(|e| e.to_string())? == DEVICE_STATE_ACTIVE)
         }
     }
 
-    fn set_default_output(&self, role: usize, id: &str) -> Result<(), String> {
+    fn set_default_endpoint(
+        &self,
+        _direction: Direction,
+        role: usize,
+        id: &str,
+    ) -> Result<(), String> {
         policy_config::set_default(id, ROLES[role]).map_err(|e| e.to_string())
+    }
+}
+
+fn flow(direction: Direction) -> EDataFlow {
+    match direction {
+        Direction::Render => eRender,
+        Direction::Capture => eCapture,
     }
 }
 
@@ -159,7 +175,7 @@ fn active(
     Ok(out)
 }
 
-fn headset_render(endpoints: &[Endpoint]) -> Option<&Endpoint> {
+fn headset(endpoints: &[Endpoint]) -> Option<&Endpoint> {
     cloud(endpoints.iter().filter(|e| !is_virtual(&e.name)))
 }
 

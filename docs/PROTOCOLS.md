@@ -106,6 +106,10 @@ Windows switches its default output to **NGENUITY - 8 Channel Spatial** while
 the engine runs. Halyard switches it back afterwards. Set apps with their own
 output choice to use it too.
 
+With mic clean-up on, Windows switches its default microphone to
+**NGENUITY - Microphone** while the engine runs. Halyard switches it back
+afterwards. Select it in apps with their own microphone choice.
+
 Halyard sends the active profile's complete effective settings at startup,
 including neutral defaults for omitted fields. It refreshes endpoint names
 while running, waits for a missing headset, and resumes microphone processing

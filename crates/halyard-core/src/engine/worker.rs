@@ -1,5 +1,6 @@
 use std::{collections::BTreeMap, fs};
 
+use super::output::{Direction, Restored, ROLE_COUNT};
 use super::*;
 use crate::profile::{eq_active, MicCleanup};
 
@@ -18,7 +19,10 @@ pub(super) const DEVICE_TIMEOUT: Duration = Duration::from_secs(30);
 const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 const SHUTDOWN_RESTORE_LIMIT: Duration = Duration::from_millis(500);
 const SHUTDOWN_RESTORE_POLL: Duration = Duration::from_millis(50);
-const OUTPUT_WARNING: &str = "Choose your headset in Windows sound settings.";
+const OUTPUT_WARNING: &str = "Choose your headset as the output in Windows sound settings.";
+const MIC_WARNING: &str = "Choose your headset as the microphone in Windows sound settings.";
+const AUDIO_WARNING: &str =
+    "Choose your headset as the output and microphone in Windows sound settings.";
 
 pub(super) struct Worker<L> {
     launcher: L,
@@ -68,7 +72,7 @@ impl<L: Launcher> Worker<L> {
             healthy_since: None,
             restarts: 0,
         };
-        worker.recover_output();
+        worker.recover_defaults();
         worker
     }
 
@@ -101,7 +105,7 @@ impl<L: Launcher> Worker<L> {
             if Instant::now() >= deadline {
                 break;
             }
-            waiting_for_engine = self.recover_output().is_none();
+            waiting_for_engine = self.recover_defaults().is_none();
         }
     }
 
@@ -197,7 +201,7 @@ impl<L: Launcher> Worker<L> {
     }
 
     fn start_inner(&mut self) -> Result<Option<String>, String> {
-        let Some(restored) = self.recover_output() else {
+        let Some(restored) = self.recover_defaults() else {
             self.state(State::InUse, Some(OWNERSHIP_POLL));
             return Ok(None);
         };
@@ -213,8 +217,8 @@ impl<L: Launcher> Worker<L> {
         }
         self.state(State::Starting, None);
         check_shutdown(&self.shutdown).map_err(|e| e.to_string())?;
-        if let Some(path) = self.launcher.output_journal() {
-            output::remember(&path, self.launcher.output_audio()?, restored)?;
+        if let Some(path) = self.launcher.audio_journal() {
+            output::remember(&path, self.launcher.default_audio()?, restored)?;
         }
         self.restore_at = None;
         check_shutdown(&self.shutdown).map_err(|e| e.to_string())?;
@@ -361,7 +365,7 @@ impl<L: Launcher> Worker<L> {
         if let Some(mut child) = self.child.take() {
             child.finish(&self.shutdown);
         }
-        let waiting_for_engine = self.recover_output().is_none();
+        let waiting_for_engine = self.recover_defaults().is_none();
         self.settings.clear();
         self.status.rejected_settings.clear();
         self.status.mic_waiting = false;
@@ -374,26 +378,41 @@ impl<L: Launcher> Worker<L> {
 
     // Keep the journal while an engine might still own the Windows defaults.
     // A successful role can be refreshed at the next start. None means wait for ownership.
-    fn recover_output(&mut self) -> Option<[bool; output::ROLE_COUNT]> {
+    fn recover_defaults(&mut self) -> Option<Restored> {
         self.restore_at = None;
-        let recovered = match self.launcher.output_journal() {
+        let recovered = match self.launcher.audio_journal() {
             Some(path) if !matches!(path.try_exists(), Ok(false)) => {
                 self.restore_at = Some((self.clock)() + OWNERSHIP_POLL);
                 if matches!(self.launcher.in_use(), Ok(false)) {
-                    let restored = self.launcher.output_audio().map_or(
-                        [false; output::ROLE_COUNT],
-                        |audio| output::restore(&path, audio),
-                    );
-                    let removed = restored.iter().all(|&ok| ok) && match fs::remove_file(path) {
-                        Ok(()) => true,
-                        Err(e) => e.kind() == io::ErrorKind::NotFound,
+                    let (restored, warning) = match self.launcher.default_audio() {
+                        Ok(audio) => {
+                            let restored = output::restore(&path, audio);
+                            let [render, capture] = Direction::ALL.map(|direction| {
+                                restored[direction as usize].contains(&false)
+                                    && !output::no_virtual_defaults(audio, direction)
+                            });
+                            let warning = match (render, capture) {
+                                (true, true) => Some(AUDIO_WARNING),
+                                (true, false) => Some(OUTPUT_WARNING),
+                                (false, true) => Some(MIC_WARNING),
+                                (false, false) => None,
+                            };
+                            (restored, warning)
+                        }
+                        Err(_) => (
+                            [[false; ROLE_COUNT]; Direction::ALL.len()],
+                            Some(AUDIO_WARNING),
+                        ),
                     };
+                    let removed = restored.iter().flatten().all(|&ok| ok)
+                        && match fs::remove_file(path) {
+                            Ok(()) => true,
+                            Err(e) => e.kind() == io::ErrorKind::NotFound,
+                        };
                     if removed {
                         self.restore_at = None;
-                        self.status.output_warning = None;
-                    } else {
-                        self.status.output_warning = Some(OUTPUT_WARNING);
                     }
+                    self.status.output_warning = warning;
                     Some(restored)
                 } else {
                     None
@@ -401,14 +420,9 @@ impl<L: Launcher> Worker<L> {
             }
             _ => {
                 self.status.output_warning = None;
-                Some([true; output::ROLE_COUNT])
+                Some([[true; ROLE_COUNT]; Direction::ALL.len()])
             }
         };
-        if self.status.output_warning.is_some()
-            && self.launcher.output_audio().is_ok_and(|audio| output::no_virtual_defaults(audio))
-        {
-            self.status.output_warning = None;
-        }
         self.publish();
         recovered
     }
@@ -448,7 +462,7 @@ impl<L: Launcher> Worker<L> {
         }
         let now = (self.clock)();
         if self.restore_at.is_some_and(|at| now >= at) {
-            self.recover_output();
+            self.recover_defaults();
         }
         if self.stop_at.is_some_and(|at| now >= at) {
             self.stop();

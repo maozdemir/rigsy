@@ -1,12 +1,35 @@
 use super::*;
-use crate::engine::output::Output;
+use crate::engine::output::{DefaultEndpoint, Direction};
 use std::{fs, path::Path};
 
 const ORIGINAL: [&str; 3] = ["speakers", "monitor", "call speakers"];
 const VIRTUAL: [&str; 3] = ["spatial", "spatial", "chat"];
+const ORIGINAL_MICS: [&str; 3] = ["desk mic", "webcam mic", "call mic"];
+const VIRTUAL_MIC: &str = "NGENUITY - Microphone (HyperX Virtual Audio Device)";
 
 pub(super) struct FakeAudio {
     pub(super) path: PathBuf,
+    pub(super) capture: FakeDefaults,
+    pub(super) render: FakeDefaults,
+}
+
+impl FakeAudio {
+    fn defaults(&self, direction: Direction) -> &FakeDefaults {
+        match direction {
+            Direction::Render => &self.render,
+            Direction::Capture => &self.capture,
+        }
+    }
+
+    fn defaults_mut(&mut self, direction: Direction) -> &mut FakeDefaults {
+        match direction {
+            Direction::Render => &mut self.render,
+            Direction::Capture => &mut self.capture,
+        }
+    }
+}
+
+pub(super) struct FakeDefaults {
     defaults: [&'static str; 3],
     inactive: Option<&'static str>,
     headset: bool,
@@ -14,46 +37,61 @@ pub(super) struct FakeAudio {
     writes: Vec<(usize, String)>,
 }
 
-impl FakeAudio {
+impl FakeDefaults {
     pub(super) fn switch_to_virtual(&mut self) {
         self.defaults = VIRTUAL;
     }
+
+    pub(super) fn switch_to_virtual_mic(&mut self) {
+        self.defaults = [VIRTUAL_MIC; 3];
+    }
 }
 
-impl OutputAudio for FakeLink {
-    fn default_output(&self, role: usize) -> Result<Option<Output>, String> {
+impl DefaultAudio for FakeLink {
+    fn default_endpoint(
+        &self,
+        direction: Direction,
+        role: usize,
+    ) -> Result<Option<DefaultEndpoint>, String> {
         let fake = self.lock().unwrap();
-        let id = fake.output.as_ref().unwrap().defaults[role];
+        let id = fake.output.as_ref().unwrap().defaults(direction).defaults[role];
         let name = match id {
+            "" => return Ok(None),
             "spatial" => "NGENUITY - 8 Channel Spatial (HyperX Virtual Audio Device)",
             "chat" => "NGENUITY - Chat (HyperX Virtual Audio Device)",
             _ => id,
         };
-        Ok(Some(Output {
+        Ok(Some(DefaultEndpoint {
             id: id.into(),
             name: name.into(),
         }))
     }
 
-    fn headset_output(&mut self) -> Result<Option<String>, String> {
+    fn headset_endpoint(&mut self, direction: Direction) -> Result<Option<String>, String> {
+        let id = match direction {
+            Direction::Render => "headset",
+            Direction::Capture => "headset mic",
+        };
         Ok(self
             .lock()
             .unwrap()
             .output
             .as_ref()
             .unwrap()
+            .defaults(direction)
             .headset
-            .then(|| "headset".into()))
+            .then(|| id.into()))
     }
 
-    fn active_output(&self, id: &str) -> Result<bool, String> {
-        Ok(self.lock().unwrap().output.as_ref().unwrap().inactive != Some(id))
+    fn active_endpoint(&self, direction: Direction, id: &str) -> Result<bool, String> {
+        let fake = self.lock().unwrap();
+        Ok(fake.output.as_ref().unwrap().defaults(direction).inactive != Some(id))
     }
 
-    fn set_default_output(&self, role: usize, id: &str) -> Result<(), String> {
+    fn set_default_endpoint(&self, direction: Direction, role: usize, id: &str) -> Result<(), String> {
         let mut fake = self.lock().unwrap();
         assert!(!fake.owned && !fake.busy);
-        let out = fake.output.as_mut().unwrap();
+        let out = fake.output.as_mut().unwrap().defaults_mut(direction);
         out.writes.push((role, id.into()));
         if out.fail && role == 0 {
             return Err("Access denied".into());
@@ -68,22 +106,45 @@ fn fixture() -> (tempfile::TempDir, FakeLink, PathBuf) {
     let fake = FakeLink::default();
     fake.lock().unwrap().output = Some(FakeAudio {
         path: path.clone(),
-        defaults: ORIGINAL,
-        inactive: None,
-        headset: true,
-        fail: false,
-        writes: Vec::new(),
+        capture: fake_defaults(ORIGINAL_MICS),
+        render: fake_defaults(ORIGINAL),
     });
     (dir, fake, path)
 }
 
-fn set_audio(fake: &FakeLink, set: impl FnOnce(&mut FakeAudio)) {
-    set(fake.lock().unwrap().output.as_mut().unwrap());
+fn fake_defaults(defaults: [&'static str; 3]) -> FakeDefaults {
+    FakeDefaults {
+        defaults,
+        inactive: None,
+        headset: true,
+        fail: false,
+        writes: Vec::new(),
+    }
+}
+
+fn set_audio(fake: &FakeLink, set: impl FnOnce(&mut FakeDefaults)) {
+    set(&mut fake.lock().unwrap().output.as_mut().unwrap().render);
+}
+
+fn set_mics(fake: &FakeLink, set: impl FnOnce(&mut FakeDefaults)) {
+    set(&mut fake.lock().unwrap().output.as_mut().unwrap().capture);
+}
+
+fn assert_mics(fake: &FakeLink, expected: &[(usize, &str)]) {
+    set_mics(fake, |mics| {
+        assert_eq!(
+            mics.writes,
+            expected
+                .iter()
+                .map(|&(role, id)| (role, id.into()))
+                .collect::<Vec<_>>()
+        );
+    });
 }
 
 fn assert_restored(fake: &FakeLink, path: &Path, expected: &[(usize, &str)]) {
     assert_eq!(
-        fake.lock().unwrap().output.as_ref().unwrap().writes,
+        fake.lock().unwrap().output.as_ref().unwrap().render.writes,
         expected
             .iter()
             .map(|&(role, id)| (role, id.to_owned()))
@@ -162,7 +223,7 @@ fn recovers_on_startup_without_a_headset_and_waits_for_another_engine() {
             let mut fake = fake.lock().unwrap();
             fake.busy = busy;
             fake.endpoints = Some(Endpoints::default());
-            let out = fake.output.as_mut().unwrap();
+            let out = &mut fake.output.as_mut().unwrap().render;
             out.defaults = ["spatial", "monitor", "chat"];
             out.headset = false;
         }
@@ -175,6 +236,7 @@ fn recovers_on_startup_without_a_headset_and_waits_for_another_engine() {
                 .output
                 .as_ref()
                 .unwrap()
+                .render
                 .writes
                 .is_empty());
             fake.lock().unwrap().busy = false;
@@ -196,12 +258,12 @@ fn set_failure_keeps_journal_and_does_not_skip_other_roles_or_hold_up_closing() 
     worker.run(&rx);
     assert!(path.is_file());
     assert_eq!(
-        fake.lock().unwrap().output.as_ref().unwrap().writes,
+        fake.lock().unwrap().output.as_ref().unwrap().render.writes,
         [(0, ORIGINAL[0].into()), (1, ORIGINAL[1].into()), (2, ORIGINAL[2].into())],
     );
     assert_eq!(
         worker.status.output_warning,
-        Some("Choose your headset in Windows sound settings.")
+        Some("Choose your headset as the output in Windows sound settings.")
     );
 }
 
@@ -225,7 +287,7 @@ fn start_recovers_then_refreshes_only_roles_that_succeeded() {
 fn corrupt_journal_uses_headset_and_is_removed_on_success() {
     let (_dir, fake, path) = fixture();
     fs::write(&path, "corrupt").unwrap();
-    set_audio(&fake, FakeAudio::switch_to_virtual);
+    set_audio(&fake, FakeDefaults::switch_to_virtual);
     let worker = TestWorker::new(fake.clone());
     assert_restored(&fake, &path, &[(0, "headset"), (1, "headset"), (2, "headset")]);
     assert!(worker.status.output_warning.is_none());
@@ -316,6 +378,7 @@ fn stop_keeps_the_journal_while_another_engine_runs() {
         .output
         .as_ref()
         .unwrap()
+        .render
         .writes
         .is_empty());
     fake.lock().unwrap().busy = false;
@@ -325,4 +388,125 @@ fn stop_keeps_the_journal_while_another_engine_runs() {
         &path,
         &[(0, ORIGINAL[0]), (1, ORIGINAL[1]), (2, ORIGINAL[2])],
     );
+}
+
+#[test]
+fn remembers_and_restores_microphones_for_all_roles() {
+    let (_dir, fake, path) = fixture();
+    set_mics(&fake, |mics| mics.defaults[0] = VIRTUAL_MIC);
+    let mut worker = TestWorker::new(fake.clone());
+    let now = Instant::now();
+    worker.set(full(), now);
+    let saved = fs::read_to_string(&path).unwrap();
+    for id in ["headset mic", ORIGINAL_MICS[1], ORIGINAL_MICS[2]] {
+        assert!(saved.contains(id), "missing microphone {id} in {saved}");
+    }
+    set_mics(&fake, |mics| {
+        mics.defaults[1] = "user's mic";
+        mics.inactive = Some(ORIGINAL_MICS[2]);
+    });
+    worker.set(SoundPrefs::neutral(), now);
+    worker.tick(now + Duration::from_secs(1));
+    assert_mics(&fake, &[(0, "headset mic"), (2, "headset mic")]);
+    assert!(!path.exists());
+}
+
+#[test]
+fn a_legacy_journal_recovers_outputs_and_uses_the_headset_microphone() {
+    let (_dir, fake, path) = fixture();
+    fs::write(&path, "ids = ['speakers', 'monitor', 'call speakers']").unwrap();
+    set_audio(&fake, FakeDefaults::switch_to_virtual);
+    set_mics(&fake, FakeDefaults::switch_to_virtual_mic);
+    let worker = TestWorker::new(fake.clone());
+    assert_restored(
+        &fake,
+        &path,
+        &[(0, ORIGINAL[0]), (1, ORIGINAL[1]), (2, ORIGINAL[2])],
+    );
+    assert_mics(
+        &fake,
+        &[(0, "headset mic"), (1, "headset mic"), (2, "headset mic")],
+    );
+    assert!(worker.status.output_warning.is_none());
+}
+
+#[test]
+fn retries_only_the_failed_role_after_recovering_both_directions() {
+    for capture_fails in [true, false] {
+        let (_dir, fake, path) = fixture();
+        fs::write(
+            &path,
+            "ids = ['speakers', 'monitor', 'call speakers']\n\
+             inputs = ['desk mic', 'webcam mic', 'call mic']",
+        )
+        .unwrap();
+        set_audio(&fake, |out| {
+            out.switch_to_virtual();
+            out.fail = !capture_fails;
+        });
+        set_mics(&fake, |mics| {
+            mics.switch_to_virtual_mic();
+            mics.fail = capture_fails;
+        });
+        let mut worker = TestWorker::new(fake.clone());
+        assert!(path.is_file());
+        let device = if capture_fails { "microphone" } else { "output" };
+        assert_eq!(
+            worker.status.output_warning.unwrap(),
+            format!("Choose your headset as the {device} in Windows sound settings.")
+        );
+        assert_mics(
+            &fake,
+            &[(0, ORIGINAL_MICS[0]), (1, ORIGINAL_MICS[1]), (2, ORIGINAL_MICS[2])],
+        );
+        set_audio(&fake, |out| {
+            assert_eq!(out.writes.len(), 3);
+            if capture_fails {
+                out.defaults = ORIGINAL;
+            } else {
+                out.defaults[1..].copy_from_slice(&ORIGINAL[1..]);
+            }
+            out.fail = false;
+        });
+        set_mics(&fake, |mics| {
+            if capture_fails {
+                mics.defaults[1..].copy_from_slice(&ORIGINAL_MICS[1..]);
+            } else {
+                mics.defaults = ORIGINAL_MICS;
+            }
+            mics.fail = false;
+        });
+        worker.tick(Instant::now() + Duration::from_secs(6));
+        assert!(worker.status.output_warning.is_none());
+        assert!(!path.exists());
+        set_audio(&fake, |out| {
+            assert_eq!(out.writes.len(), if capture_fails { 3 } else { 4 });
+        });
+        set_mics(&fake, |mics| {
+            assert_eq!(mics.writes.len(), if capture_fails { 4 } else { 3 });
+        });
+    }
+}
+
+#[test]
+fn starts_without_a_headset_microphone_or_a_default_input() {
+    let (_dir, fake, path) = fixture();
+    fake.lock().unwrap().endpoints = Some(Endpoints {
+        input: None,
+        ..available_endpoints()
+    });
+    set_mics(&fake, |mics| {
+        mics.defaults = ["", "webcam mic", ""];
+        mics.headset = false;
+    });
+    let mut worker = TestWorker::new(fake.clone());
+    let now = Instant::now();
+    worker.set(full(), now);
+    assert!(matches!(worker.status.state, State::Running { .. }));
+    assert!(worker.status.mic_waiting);
+    assert!(fs::read_to_string(&path).unwrap().contains("webcam mic"));
+    worker.set(SoundPrefs::neutral(), now);
+    worker.tick(now + Duration::from_secs(1));
+    assert_mics(&fake, &[]);
+    assert!(!path.exists());
 }

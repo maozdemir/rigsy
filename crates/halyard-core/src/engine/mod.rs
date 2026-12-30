@@ -31,7 +31,7 @@ use std::{
 };
 
 use crate::profile::{Profile, SoundPrefs};
-use output::OutputAudio;
+use output::DefaultAudio;
 use wire::{Reply, Request};
 use worker::Worker;
 
@@ -70,6 +70,7 @@ pub struct Status {
     pub spatial_output: Option<bool>,
     pub mic_waiting: bool,
     pub rejected_settings: Vec<Arc<str>>,
+    /// Warning about restoring Windows sound defaults.
     pub output_warning: Option<&'static str>,
 }
 
@@ -85,10 +86,10 @@ trait Launcher {
     fn in_use(&self) -> Result<bool, String>;
     fn endpoints(&mut self) -> Result<Endpoints, String>;
     fn launch(&mut self) -> Result<Box<dyn Child>, String>;
-    fn output_journal(&self) -> Option<PathBuf> {
+    fn audio_journal(&self) -> Option<PathBuf> {
         None
     }
-    fn output_audio(&mut self) -> Result<&mut dyn OutputAudio, String> {
+    fn default_audio(&mut self) -> Result<&mut dyn DefaultAudio, String> {
         Err("Can't access Windows audio devices.".into())
     }
 }
@@ -250,11 +251,11 @@ impl Launcher for Box<dyn Launcher> {
     fn launch(&mut self) -> Result<Box<dyn Child>, String> {
         (**self).launch()
     }
-    fn output_journal(&self) -> Option<PathBuf> {
-        (**self).output_journal()
+    fn audio_journal(&self) -> Option<PathBuf> {
+        (**self).audio_journal()
     }
-    fn output_audio(&mut self) -> Result<&mut dyn OutputAudio, String> {
-        (**self).output_audio()
+    fn default_audio(&mut self) -> Result<&mut dyn DefaultAudio, String> {
+        (**self).default_audio()
     }
 }
 

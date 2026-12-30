@@ -58,7 +58,8 @@ pub fn show(ui: &mut Ui, config: &mut DeviceConfig, device: &Device, status: &St
     }
     if enabled && prefs.mic_active() {
         ui.label(soft(
-            "Set your apps to use NGENUITY - Microphone as their input.",
+            "With mic clean-up on, Windows switches its default microphone to NGENUITY - Microphone while the engine runs. \
+             Halyard switches it back afterwards. Select it in apps with their own microphone choice.",
         ));
     }
     #[cfg(windows)]
