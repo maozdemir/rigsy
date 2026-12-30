@@ -55,6 +55,7 @@ pub fn curve_changes(old: Option<&Curve>, new: &Curve) -> Vec<Setting> {
 pub enum Reading {
     Linked(bool),
     Battery(u8),
+    Colour(u8),
     Charging(bool),
     MicMuted(bool),
     MicAttached(bool),
@@ -158,7 +159,15 @@ pub fn set(p: Protocol, s: Setting) -> Vec<Report> {
     }
 }
 
-/// Reports that ask for everything the headset can tell us.
+/// Asks for the shell colour. It never changes, so one answer is enough.
+pub fn ask_colour(p: Protocol) -> Vec<Report> {
+    match p {
+        Protocol::CloudIIIS => cloud3s(true, 0x4d, &[]),
+        _ => Vec::new(),
+    }
+}
+
+/// Reports that ask for everything the headset can tell us, except its colour.
 pub fn ask_all(p: Protocol) -> Vec<Report> {
     match p {
         Protocol::CloudII => [1u8, 2, 3, 26].iter().flat_map(|c| cloud2(*c, 0)).collect(),
@@ -224,6 +233,7 @@ pub fn decode(p: Protocol, m: &[u8]) -> Vec<Reading> {
             0x14 => vec![VoicePrompts(on(*v))],
             0x16 => vec![Sidetone(on(*v))],
             0x48 => vec![Charging(on(*v))],
+            0x4d => vec![Colour(*v)],
             0x4b => rest
                 .first()
                 .map(|lo| AutoOff((u16::from_be_bytes([*v, *lo]) / 60).min(255) as u8))
@@ -272,6 +282,19 @@ pub fn decode(p: Protocol, m: &[u8]) -> Vec<Reading> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cloud_iii_s_tells_its_shell_colour() {
+        let p = Protocol::CloudIIIS;
+        let ask = ask_colour(p);
+        assert_eq!(ask.len(), 1);
+        assert_eq!(ask[0].bytes[..7], [0x0c, 2, 3, 1, 0, 0x4d, 0]);
+        // As answered by a black and red headset.
+        assert_eq!(decode(p, &[0x0c, 2, 3, 1, 0, 0x4d, 2, 0]), [Reading::Colour(2)]);
+        // The dongle's answer while the headset is off.
+        assert!(decode(p, &[0x0c, 2, 3, 1, 0, 0x4d, 0xff, 0]).is_empty());
+        assert!(ask_colour(Protocol::CloudIII).is_empty());
+    }
 
     #[test]
     fn framing() {

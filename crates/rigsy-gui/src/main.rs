@@ -2,6 +2,7 @@
 
 mod audio;
 mod lighting;
+mod pictures;
 mod pointer;
 mod profiles;
 mod sound;
@@ -238,6 +239,7 @@ impl Running {
 struct App {
     manager: Manager,
     sound: rigsy_core::engine::Engine,
+    pictures: pictures::Pictures,
     store: Store,
     settings: Settings,
     list: Vec<Profile>,
@@ -295,10 +297,13 @@ impl App {
         manager.apply(&list[current]);
         let sound = rigsy_core::engine::Engine::start(demo);
         sound.apply(&list[current]);
-        let profiles_ui = ProfilesUi::new(demo, settings.check_updates, ctx);
+        let pictures = pictures::Pictures::new(demo);
+        let profiles_ui =
+            ProfilesUi::new(demo, settings.check_updates, pictures.unavailable_reason(), ctx);
         App {
             manager,
             sound,
+            pictures,
             store,
             chosen: settings.active.clone(),
             settings,
@@ -604,12 +609,14 @@ impl App {
             button: self.lit.filter(|_| self.tab == Tab::Buttons),
         };
         let canvas = Rect::from_min_max(area.min + vec2(40.0, 56.0), area.max - vec2(40.0, 20.0));
-        let touch = view.show(ui, canvas);
+        let picture = self.pictures.texture(ui, d, &st, &self.settings, canvas);
+        let touch = view.show(ui, canvas, picture);
         if let Some(t) = touch {
             let extend = ui.input(|i| i.modifiers.shift || i.modifiers.command);
             self.light.touch(&mut config, t, extend);
         }
 
+        self.pictures.colour_choice(ui, d, &mut self.settings);
         match &st.link {
             Link::Blocked(why) | Link::Failed(why) if !sound::supports(d) => {
                 blocked(ui, &st.link, why);
@@ -748,6 +755,7 @@ fn rail_state(st: &Status) -> String {
 fn stage_line(d: &Device, st: &Status, c: &DeviceConfig, tab: Tab) -> String {
     match tab {
         _ if st.link != Link::Ready => rail_state(st),
+        _ if d.model.protocol == rigsy_core::protocol::Protocol::DisplayOnly => rail_state(st),
         Tab::Lighting => lighting::headline(c),
         Tab::Audio => match (st.battery, st.mic_muted) {
             (Some(b), Some(true)) => format!("Battery {b}%, microphone muted"),

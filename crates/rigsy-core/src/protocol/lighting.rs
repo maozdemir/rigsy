@@ -19,7 +19,8 @@ pub fn frame(protocol: Protocol, layout: &Layout, frame: &[Rgb]) -> Vec<Report> 
         Protocol::LegacyMouse => legacy_mouse(&slots),
         Protocol::Microphone => microphone(&slots),
         Protocol::Dart => dart::live_colors(&slots),
-        Protocol::CloudII
+        Protocol::DisplayOnly
+        | Protocol::CloudII
         | Protocol::CloudIII
         | Protocol::CloudIIIS
         | Protocol::CloudAlpha

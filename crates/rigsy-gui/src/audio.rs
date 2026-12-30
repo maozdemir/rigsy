@@ -2,7 +2,7 @@ use eframe::egui::{self, vec2, DragValue, Shape, Slider, Stroke, Ui};
 use rigsy_core::{
     manager::{Device, Link, Status},
     profile::{DeviceConfig, HeadsetPrefs},
-    protocol::headset::{abilities, curve_name, Abilities, Setting, BANDS, CURVES, GAIN_MAX, GAIN_STEP},
+    protocol::{headset::{abilities, curve_name, Abilities, Setting, BANDS, CURVES, GAIN_MAX, GAIN_STEP}, Protocol},
 };
 
 use crate::{
@@ -11,6 +11,10 @@ use crate::{
 };
 
 pub fn show(ui: &mut Ui, c: &mut DeviceConfig, d: &Device, st: &Status) {
+    if d.model.protocol == Protocol::DisplayOnly {
+        ui.label(soft("Use the controls on the headset."));
+        return;
+    }
     let can = abilities(d.model.protocol);
     ui.add_enabled_ui(st.link == Link::Ready, |ui| {
         // Mute is momentary, so it is not part of the profile.

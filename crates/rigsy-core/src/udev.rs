@@ -10,7 +10,7 @@ pub fn rules() -> String {
         "# Rigsy: access to supported peripherals for the logged-in user.\n\
          # Must sort before 73-seat-late.rules, which acts on the uaccess tag.\n",
     );
-    for m in MODELS {
+    for m in MODELS.iter().filter(|m| !m.usb_ids.is_empty()) {
         let _ = writeln!(out, "\n# {}", m.name);
         for (vid, pid) in m.usb_ids {
             let _ = writeln!(

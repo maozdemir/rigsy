@@ -3,7 +3,7 @@
 #[cfg(windows)]
 mod endpoint;
 #[cfg(windows)]
-mod find;
+pub(crate) mod find;
 #[cfg(any(windows, test))]
 mod link;
 mod output;

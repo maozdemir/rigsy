@@ -13,11 +13,14 @@ pub struct ProfilesUi {
     rename: Option<(usize, String)>,
     confirm_delete: Option<usize>,
     new_app: String,
+    picture_reason: Option<&'static str>,
 }
 
 impl ProfilesUi {
-    pub fn new(demo: bool, enabled: bool, ctx: &egui::Context) -> Self {
-        Self { updates: Updates::new(demo, enabled, ctx), ..Self::default() }
+    pub fn new(
+        demo: bool, check_updates: bool, picture_reason: Option<&'static str>, ctx: &egui::Context,
+    ) -> Self {
+        Self { updates: Updates::new(demo, check_updates, ctx), picture_reason, ..Self::default() }
     }
 }
 
@@ -70,6 +73,7 @@ pub fn show(
     if let Some(updates) = &mut s.updates {
         updates.settings(ui, &mut settings.check_updates);
     }
+    crate::pictures::show_toggle(ui, settings, s.picture_reason);
     ui.add_space(10.0);
 
     let copies: Vec<(String, Profile)> =

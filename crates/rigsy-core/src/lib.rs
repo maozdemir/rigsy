@@ -20,11 +20,14 @@ pub mod engine;
 pub mod keys;
 pub mod layout;
 pub mod manager;
+pub mod pictures;
 pub mod profile;
 pub mod protocol;
+mod shell_colour;
 pub mod sim;
 pub mod transport;
 pub mod udev;
 pub mod updater;
 
 pub use color::Rgb;
+pub use shell_colour::ShellColour;

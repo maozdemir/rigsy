@@ -36,12 +36,17 @@ What works depends on the model:
 | Cloud III S Wireless | Battery, mute, sidetone, auto-off, voice prompts, 10-band equaliser |
 | Cloud Alpha Wireless | Battery, mute, sidetone, auto-off, voice prompts |
 | Cloud III Wireless | Battery, mute, sidetone, auto-off |
+| Cloud III | Optional device picture |
 | Cloud II Wireless, Cloud Flight S | Battery, sidetone, auto-off |
 | Cloud Flight | Battery |
 | QuadCast S, DuoCast, Pulsefire Mat RGB, Fury Ultra | Lighting |
 
 `rigsy models` prints the same list. Keyboard remapping and firmware updates
 are unavailable.
+
+Device pictures are optional and off by default. Rigsy reads them from your
+own NGENUITY installation, keeps them in memory, and ships and saves no device
+pictures. They may stop working after an NGENUITY update.
 
 ## Sound engine on Windows
 

@@ -352,7 +352,9 @@ fn models() {
         if m.has_pointer_settings() {
             can.push("DPI, polling rate, buttons, macros, on-board memory".into());
         }
-        if m.is_headset() {
+        if m.protocol == rigsy_core::protocol::Protocol::DisplayOnly {
+            can.push("device picture (GUI)".into());
+        } else if m.is_headset() {
             can.push("battery".into());
             let a = headset::abilities(m.protocol);
             for (has, what) in [

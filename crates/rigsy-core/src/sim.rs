@@ -111,6 +111,7 @@ impl Sim {
             0x14 => (self.prompts, 0),
             0x16 => (self.sidetone, 0),
             0x4b => (secs[0], secs[1]),
+            0x4d => (2, 0),
             _ => (0, 0),
         };
         self.reply(&[0x0c, 2, 3, 1, 0, cmd, hi, lo]);

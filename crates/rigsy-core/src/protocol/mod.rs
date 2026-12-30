@@ -45,6 +45,8 @@ impl Report {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Protocol {
+    /// Shown in the device list using USB metadata, with no HID reports.
+    DisplayOnly,
     /// Four-byte `81 RR GG BB` cells in a run of feature reports. `announce`
     /// is the packet count some models want in the opening report.
     Stream { packets: usize, announce: Option<u8> },

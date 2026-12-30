@@ -17,21 +17,29 @@ use windows::{
 pub const EXE: &str = "ngenuity3-srv-audio-engine.exe";
 
 pub fn engine() -> Option<PathBuf> {
+    locate(from_dir)
+}
+
+pub fn pictures() -> Option<PathBuf> {
+    locate(|dir| installed_file(dir, "NGENUITY3.dll"))
+}
+
+fn locate(in_dir: fn(&Path) -> Option<PathBuf>) -> Option<PathBuf> {
     [KEY_WOW64_64KEY, KEY_WOW64_32KEY]
         .into_iter()
-        .find_map(installed)
-        .or_else(|| from_dir(&PathBuf::from(env::var_os("ProgramFiles")?).join("NGENUITY")))
+        .find_map(|view| installed(view, in_dir))
+        .or_else(|| in_dir(&PathBuf::from(env::var_os("ProgramFiles")?).join("NGENUITY")))
 }
 
 fn from_dir(dir: &Path) -> Option<PathBuf> {
+    installed_file(dir, Path::new("Assets/Services/AudioEngineService").join(EXE))
+}
+
+fn installed_file(dir: &Path, name: impl AsRef<Path>) -> Option<PathBuf> {
     if !dir.is_absolute() {
         return None;
     }
-    let path = dir
-        .join("Assets")
-        .join("Services")
-        .join("AudioEngineService")
-        .join(EXE);
+    let path = dir.join(name);
     path.is_file().then_some(path)
 }
 
@@ -44,7 +52,7 @@ impl Drop for Key {
     }
 }
 
-fn installed(view: REG_SAM_FLAGS) -> Option<PathBuf> {
+fn installed(view: REG_SAM_FLAGS, in_dir: fn(&Path) -> Option<PathBuf>) -> Option<PathBuf> {
     let mut key = HKEY::default();
     let path = w!("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall");
     // The output handle is valid only after a successful open.
@@ -77,7 +85,7 @@ fn installed(view: REG_SAM_FLAGS) -> Option<PathBuf> {
         let sub = PCWSTR(name.as_ptr());
         if value(&key, sub, w!("DisplayName")).as_deref() == Some("NGENUITY") {
             if let Some(path) =
-                value(&key, sub, w!("InstallLocation")).and_then(|dir| from_dir(Path::new(&dir)))
+                value(&key, sub, w!("InstallLocation")).and_then(|dir| in_dir(Path::new(&dir)))
             {
                 return Some(path);
             }

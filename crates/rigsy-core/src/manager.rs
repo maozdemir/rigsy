@@ -28,7 +28,7 @@ use crate::{
     },
     sim::{Sim, DEMO_MODELS},
     transport::{Hid, Transport, TransportError},
-    Rgb,
+    Rgb, ShellColour,
 };
 
 const FRAME: Duration = Duration::from_millis(33);
@@ -54,6 +54,7 @@ pub enum Link {
 pub struct Status {
     pub link: Link,
     pub battery: Option<u8>,
+    pub shell_colour: Option<ShellColour>,
     pub charging: Option<bool>,
     pub mic_muted: Option<bool>,
     pub mic_attached: Option<bool>,
@@ -78,6 +79,7 @@ impl Status {
         Status {
             link,
             battery: None,
+            shell_colour: None,
             charging: None,
             mic_muted: None,
             mic_attached: None,
@@ -135,7 +137,8 @@ impl Device {
     }
 
     fn alive(&self) -> bool {
-        self.worker.lock().unwrap().as_ref().is_some_and(|w| !w.is_finished())
+        self.model.protocol == Protocol::DisplayOnly
+            || self.worker.lock().unwrap().as_ref().is_some_and(|w| !w.is_finished())
     }
 
     fn stop(&self) {
@@ -145,19 +148,20 @@ impl Device {
         }
     }
 
-    fn spawn(id: String, model: &'static Model, path: String, link: Result<Box<dyn Transport>, String>) -> Arc<Self> {
+    fn spawn(id: String, model: &'static Model, path: String, link: Result<Option<Box<dyn Transport>>, String>) -> Arc<Self> {
         let (tx, rx) = mpsc::channel();
         let simulated = path.starts_with("sim:");
         let (status, worker) = match link {
-            Ok(io) => {
+            Ok(Some(io)) => {
                 let status = Arc::new(RwLock::new(Status::new(Link::Ready)));
                 let w = Worker::new(model, io, status.clone());
-                (status, thread::spawn(move || w.run(rx)))
+                (status, Some(thread::spawn(move || w.run(rx))))
             }
+            Ok(None) => (Arc::new(RwLock::new(Status::new(Link::Ready))), None),
             // Stay in the list so the problem is visible, until unplugged.
             Err(why) => (
                 Arc::new(RwLock::new(Status::new(Link::Blocked(why)))),
-                thread::spawn(move || while !matches!(rx.recv(), Ok(Cmd::Stop) | Err(_)) {}),
+                Some(thread::spawn(move || while !matches!(rx.recv(), Ok(Cmd::Stop) | Err(_)) {})),
             ),
         };
         Arc::new(Device {
@@ -167,7 +171,7 @@ impl Device {
             path,
             status,
             tx: Mutex::new(tx),
-            worker: Mutex::new(Some(worker)),
+            worker: Mutex::new(worker),
         })
     }
 }
@@ -254,7 +258,11 @@ impl Worker {
                         let ask = if self.model.protocol == Protocol::Dart {
                             vec![dart::ask_battery(), dart::ask_link()]
                         } else {
-                            headset::ask_all(self.model.protocol)
+                            let mut ask = headset::ask_all(self.model.protocol);
+                            if self.status.read().unwrap().shell_colour.is_none() {
+                                ask.extend(headset::ask_colour(self.model.protocol));
+                            }
+                            ask
                         };
                         self.send(ask)?;
                     }
@@ -426,6 +434,7 @@ impl Worker {
         match r {
             Reading::Linked(_) => {}
             Reading::Battery(v) => s.battery = Some(v),
+            Reading::Colour(v) => s.shell_colour = Some(v.into()),
             Reading::Charging(v) => s.charging = Some(v),
             Reading::MicMuted(v) => s.mic_muted = Some(v),
             Reading::MicAttached(v) => s.mic_attached = Some(v),
@@ -548,7 +557,7 @@ impl Manager {
         let quiet = |d: &Arc<Device>| {
             let s = d.status();
             let wireless = d.model.is_headset() || d.model.slug.contains("wireless");
-            s.link != Link::Ready || !wireless || s.battery.is_some()
+            s.link != Link::Ready || !wireless || s.battery.is_some() || d.model.protocol == Protocol::DisplayOnly
         };
         while Instant::now() < until && !self.devices().iter().all(quiet) {
             thread::sleep(Duration::from_millis(20));
@@ -602,7 +611,7 @@ fn configure(d: &Device, p: &Profile) {
     d.send(Cmd::Configure(Box::new(c), p.macros.clone()));
 }
 
-fn add(shared: &Shared, model: &'static Model, path: String, link: Result<Box<dyn Transport>, String>) {
+fn add(shared: &Shared, model: &'static Model, path: String, link: Result<Option<Box<dyn Transport>>, String>) {
     let mut devices = shared.devices.lock().unwrap();
     let id = (1..)
         .map(|n| if n == 1 { model.slug.to_string() } else { format!("{}#{n}", model.slug) })
@@ -618,7 +627,7 @@ fn scan_demo(shared: &Shared) {
     if shared.devices.lock().unwrap().is_empty() {
         for slug in DEMO_MODELS {
             let model = catalog::by_slug(slug).expect("demo model is in the catalogue");
-            add(shared, model, format!("sim:{slug}"), Ok(Box::new(Sim::new(model.protocol))));
+            add(shared, model, format!("sim:{slug}"), Ok(Some(Box::new(Sim::new(model.protocol)))));
         }
     }
 }
@@ -690,7 +699,9 @@ fn scan_usb(shared: &Shared, api: &mut Option<HidApi>, known: &mut Speaks) -> Re
     let mut unknown = HashSet::new();
     for d in api.device_list() {
         let (vid, pid) = (d.vendor_id(), d.product_id());
-        if let Some(m) = catalog::by_usb(vid, pid) {
+        let model = catalog::by_usb(vid, pid)
+            .or_else(|| catalog::by_display_name(vid, d.product_string()?));
+        if let Some(m) = model {
             by_model.entry(m.slug).or_insert_with(|| (m, Vec::new())).1.push(d);
         } else if d.product_string().is_some_and(|n| n.to_lowercase().contains("hyperx")) {
             let name = d.product_string().unwrap_or_default().trim().to_string();
@@ -729,9 +740,12 @@ fn scan_usb(shared: &Shared, api: &mut Option<HidApi>, known: &mut Speaks) -> Re
         if shared.devices.lock().unwrap().iter().any(|d| d.path == name) {
             continue;
         }
-        let link = match api.open_path(&path) {
-            Ok(dev) => Ok(Box::new(Hid::new(dev)) as Box<dyn Transport>),
-            Err(e) => Err(e.to_string()),
+        let link = if model.protocol == Protocol::DisplayOnly {
+            Ok(None)
+        } else {
+            api.open_path(&path)
+                .map(|dev| Some(Box::new(Hid::new(dev)) as Box<dyn Transport>))
+                .map_err(|e| e.to_string())
         };
         add(shared, model, name, link);
     }
@@ -759,7 +773,7 @@ mod tests {
         let model = catalog::by_slug(slug).unwrap();
         let sim = Sim::new(model.protocol);
         let log = sim.log();
-        (Device::spawn(slug.into(), model, format!("sim:{slug}"), Ok(Box::new(sim))), log)
+        (Device::spawn(slug.into(), model, format!("sim:{slug}"), Ok(Some(Box::new(sim)))), log)
     }
 
     /// First byte of each settings message sent, ignoring queries and colours.
@@ -848,11 +862,20 @@ mod tests {
     }
 
     #[test]
+    fn shell_colour_is_asked_for_until_answered() {
+        let (d, log) = rig("cloud-iii-s-wireless");
+        wait("colour", || d.status().shell_colour == Some(ShellColour::BlackRed));
+        let asked = |cmd| log.lock().unwrap().iter().filter(|r| r.bytes[5] == cmd).count();
+        d.stop();
+        assert_eq!(asked(0x4d), 1);
+    }
+
+    #[test]
     fn equaliser_is_sent_by_band_and_again_after_waking() {
         let model = catalog::by_slug("cloud-iii-s-wireless").unwrap();
         let sim = Sim::new(model.protocol);
         let (log, off) = (sim.log(), sim.off_switch());
-        let d = Device::spawn("h".into(), model, "sim:h".into(), Ok(Box::new(sim)));
+        let d = Device::spawn("h".into(), model, "sim:h".into(), Ok(Some(Box::new(sim))));
         let bands = || -> Vec<u8> {
             log.lock().unwrap().iter().filter(|r| r.bytes[5] == 0x5f).map(|r| r.bytes[6]).collect()
         };

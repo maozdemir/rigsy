@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use eframe::egui::{
     self, epaint::PathShape, pos2, vec2, Align2, Color32, Painter, Pos2, Rect, Sense, Shape,
-    Stroke, StrokeKind, Ui, Vec2,
+    Stroke, StrokeKind, TextureHandle, Ui, Vec2,
 };
 use rigsy_core::{
     layout::{Body, Layout, Led, Shape as LedShape},
@@ -33,9 +33,9 @@ pub struct Stage<'a> {
 }
 
 impl Stage<'_> {
-    pub fn show(&self, ui: &mut Ui, area: Rect) -> Option<Touch> {
+    pub fn show(&self, ui: &mut Ui, area: Rect, picture: Option<&TextureHandle>) -> Option<Touch> {
         let l = self.layout;
-        let unit = ((area.width()) / l.width).min(area.height() / l.height).min(58.0);
+        let unit = body_unit(l, area);
         let size = vec2(l.width, l.height) * unit;
         let origin = area.center() - size / 2.0;
         let at = |x: f32, y: f32| origin + vec2(x, y) * unit;
@@ -53,7 +53,16 @@ impl Stage<'_> {
                 p.rect(r, unit * 0.3, STAGE_BODY, Stroke::new(1.0, STAGE_LINE), StrokeKind::Inside);
             }
             Body::Microphone => microphone(&p, &at, unit),
-            Body::Headset => headset(&p, &at, unit),
+            Body::Headset => {
+                if let Some(picture) = picture {
+                    let pixels = picture.resolution_vec2();
+                    let scale = (size.x / pixels.x).min(size.y / pixels.y);
+                    let rect = Rect::from_center_size(area.center(), pixels * scale);
+                    p.image(picture.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                } else {
+                    headset(&p, &at, unit);
+                }
+            }
         }
 
         for (i, led) in l.leds.iter().enumerate() {
@@ -145,6 +154,14 @@ impl Stage<'_> {
         }
         None
     }
+}
+
+pub fn body_size(layout: &Layout, area: Rect) -> Vec2 {
+    vec2(layout.width, layout.height) * body_unit(layout, area)
+}
+
+fn body_unit(layout: &Layout, area: Rect) -> f32 {
+    (area.width() / layout.width).min(area.height() / layout.height).min(58.0)
 }
 
 fn legend(name: &str) -> &str {

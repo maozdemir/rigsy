@@ -195,6 +195,15 @@ pub static MODELS: &[Model] = &[
         layout: LayoutId::Headset,
     },
     Model {
+        slug: "cloud-iii",
+        name: "Cloud III",
+        kind: Kind::Headset,
+        usb_ids: &[],
+        ifaces: &[ANY],
+        protocol: Protocol::DisplayOnly,
+        layout: LayoutId::Headset,
+    },
+    Model {
         slug: "cloud-iii-wireless",
         name: "Cloud III Wireless",
         kind: Kind::Headset,
@@ -281,10 +290,29 @@ pub fn by_slug(slug: &str) -> Option<&'static Model> {
     MODELS.iter().find(|m| m.slug == slug)
 }
 
+/// The wired Cloud III can be shown from its USB product name alone.
+pub(crate) fn by_display_name(vid: u16, product: &str) -> Option<&'static Model> {
+    if matches!(vid, VID_HP | VID_KINGSTON) && product.trim().eq_ignore_ascii_case("HyperX Cloud III") {
+        by_slug("cloud-iii")
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    #[test]
+    fn wired_cloud_iii_is_display_only() {
+        let model = by_display_name(VID_HP, "HyperX Cloud III").unwrap();
+        assert_eq!(model.slug, "cloud-iii");
+        assert_eq!(model.protocol, Protocol::DisplayOnly);
+        assert!(by_display_name(VID_HP, "HyperX Cloud III Wireless").is_none());
+        assert!(by_display_name(0, "HyperX Cloud III").is_none());
+        assert!(crate::protocol::headset::ask_all(model.protocol).is_empty());
+    }
 
     #[test]
     fn ids_and_slugs_are_unique() {

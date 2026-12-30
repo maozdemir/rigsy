@@ -15,6 +15,7 @@ use thiserror::Error;
 
 use crate::{
     effects::Lighting,
+    pictures::PictureColour,
     protocol::{
         dart::{Binding, Button, Buttons, Macro, OnboardLighting, PollRate, Stage, STAGES},
         headset::{Curve, GAIN_MAX},
@@ -297,6 +298,10 @@ pub struct Settings {
     pub follow_apps: bool,
     #[serde(default = "updates_on")]
     pub check_updates: bool,
+    #[serde(default)]
+    pub device_pictures: bool,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub picture_colours: BTreeMap<String, PictureColour>,
 }
 
 fn updates_on() -> bool {
@@ -305,7 +310,13 @@ fn updates_on() -> bool {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { active: "Default".into(), follow_apps: false, check_updates: updates_on() }
+        Self {
+            active: "Default".into(),
+            follow_apps: false,
+            check_updates: updates_on(),
+            device_pictures: false,
+            picture_colours: BTreeMap::new(),
+        }
     }
 }
 
