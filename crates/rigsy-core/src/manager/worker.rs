@@ -1,10 +1,14 @@
 use super::*;
+use std::mem::{discriminant, Discriminant};
 
 mod universal_write;
 mod pointer;
 mod scope;
 #[cfg(test)]
 mod regressions;
+
+// Replies carry no request ID. Give earlier polls time to finish after a write.
+const HEADSET_REPLY_GUARD: Duration = Duration::from_millis(200);
 
 pub(super) struct Worker {
     model: &'static Model,
@@ -22,7 +26,7 @@ pub(super) struct Worker {
     refresh_audio: bool,
     pending_auto_off: Option<u8>,
     audio_reply_unconfirmed: bool,
-    balance_written_at: Option<Instant>,
+    headset_written_at: HashMap<Discriminant<Reading>, Instant>,
 }
 
 impl Worker {
@@ -42,7 +46,7 @@ impl Worker {
             refresh_audio: false,
             pending_auto_off: None,
             audio_reply_unconfirmed: false,
-            balance_written_at: None,
+            headset_written_at: HashMap::new(),
         }
     }
 
@@ -62,6 +66,7 @@ impl Worker {
         }
         let mut next_ask = Instant::now();
         let mut next_frame = Instant::now();
+        let mut resend_headset = false;
         // Let the first set of headset queries complete before applying a scope.
         self.waiting_for_headset_status = self.model.is_headset();
         loop {
@@ -93,23 +98,38 @@ impl Worker {
                     next_frame = Instant::now() + frame_time;
                     self.light()?;
                     self.listen()?;
-                    if Instant::now() < next_ask {
-                        self.waiting_for_headset_status = false;
+                    if self.woke && self.headset_written_at.values().any(|at| at.elapsed() < HEADSET_REPLY_GUARD) {
+                        // Let stale replies drain before asking for the wake readings.
+                        continue;
                     }
                     if std::mem::take(&mut self.refresh_audio) {
                         self.update_audio()?;
                     }
                     if std::mem::take(&mut self.woke) {
+                        self.waiting_for_headset_status = self.model.is_headset();
                         if self.plan.is_some() {
-                            self.waiting_for_headset_status = self.model.is_headset();
                             self.configure_base(true)?;
+                        } else if self.model.is_headset() {
+                            resend_headset = true;
                         } else {
                             self.resend()?;
                         }
-                        if let Some(minutes) = self.pending_auto_off.take() {
-                            self.act(Cmd::Headset(Setting::AutoOff(minutes)))?;
-                        }
                         next_ask = Instant::now();
+                    } else if Instant::now() < next_ask {
+                        self.waiting_for_headset_status = false;
+                        if std::mem::take(&mut resend_headset) && self.plan.is_none() {
+                            self.resend()?;
+                        }
+                        if self.status.read().unwrap().link == Link::Ready {
+                            if let Some(minutes) = self.pending_auto_off.take() {
+                                let setting = Setting::AutoOff(minutes);
+                                if self.config.headset.as_ref().and_then(|h| h.auto_off) == Some(minutes)
+                                    && !self.headset_matches(setting)
+                                {
+                                    self.write_headset(setting, false)?;
+                                }
+                            }
+                        }
                     }
                     self.resolve_plan()?;
                     if Instant::now() >= next_ask {
@@ -149,7 +169,7 @@ impl Worker {
                 let answer = self.io.get_feature(0x20, 64)?;
                 if answer.starts_with(&r.bytes[..2]) {
                     for reading in headset::decode(self.model.protocol, &answer) {
-                        self.note(reading);
+                        self.note_headset_reply(reading);
                     }
                 }
             }
@@ -159,42 +179,7 @@ impl Worker {
 
     fn act(&mut self, cmd: Cmd) -> Result<(), TransportError> {
         match cmd {
-            Cmd::Headset(s) => {
-                if self.headset_matches(s) {
-                    return Ok(());
-                }
-                if let Protocol::Universal(device) = self.model.protocol {
-                    let status = self.status.read().unwrap();
-                    if status.audio_write_locked || status.link != Link::Ready {
-                        return Ok(());
-                    }
-                    drop(status);
-                    if device == universal::DeviceKind::SoloCast2 && matches!(s, Setting::Filters(_)) {
-                        self.apply_audio_setting(s);
-                        return Ok(());
-                    }
-                }
-                let reports = headset::set(self.model.protocol, s);
-                if reports.is_empty() {
-                    return Ok(());
-                }
-                self.send(reports)?;
-                // Show the change at once; the next poll corrects it if needed.
-                if matches!(s, Setting::MonitorBalance(_)) {
-                    self.balance_written_at = Some(Instant::now());
-                }
-                self.note(match s {
-                    Setting::MicMuted(v) => Reading::MicMuted(v),
-                    Setting::Sidetone(v) => Reading::Sidetone(v),
-                    Setting::SidetoneVolume(v) => Reading::SidetoneVolume(v),
-                    Setting::AutoOff(v) => Reading::AutoOff(v),
-                    Setting::VoicePrompts(v) => Reading::VoicePrompts(v),
-                    Setting::Polar(v) => Reading::Polar(v),
-                    Setting::MonitorBalance(v) => Reading::MonitorBalance(v),
-                    // Never reported back, so there is nothing to show.
-                    Setting::Band { .. } | Setting::Filters(_) => return Ok(()),
-                });
-            }
+            Cmd::Headset(s) => self.write_headset(s, true)?,
             Cmd::Restore(done) => {
                 let result = self.restore();
                 let _ = done.send(());
@@ -203,6 +188,39 @@ impl Worker {
             Cmd::SaveOnboard if self.model.has_pointer_settings() => self.save_onboard()?,
             _ => {}
         }
+        Ok(())
+    }
+
+    fn write_headset(&mut self, s: Setting, explicit: bool) -> Result<(), TransportError> {
+        if let Protocol::Universal(device) = self.model.protocol {
+            let status = self.status.read().unwrap();
+            if status.audio_write_locked || status.link != Link::Ready {
+                return Ok(());
+            }
+            drop(status);
+            if device == universal::DeviceKind::SoloCast2 && matches!(s, Setting::Filters(_)) {
+                self.apply_audio_setting(s, explicit);
+                return Ok(());
+            }
+        }
+        let reports = headset::set(self.model.protocol, s);
+        if reports.is_empty() {
+            return Ok(());
+        }
+        self.send(reports)?;
+        let reading = match s {
+            Setting::MicMuted(v) => Reading::MicMuted(v),
+            Setting::Sidetone(v) => Reading::Sidetone(v),
+            Setting::SidetoneVolume(v) => Reading::SidetoneVolume(v),
+            Setting::AutoOff(v) => Reading::AutoOff(v),
+            Setting::VoicePrompts(v) => Reading::VoicePrompts(v),
+            Setting::Polar(v) => Reading::Polar(v),
+            Setting::MonitorBalance(v) => Reading::MonitorBalance(v),
+            Setting::Band { .. } | Setting::Filters(_) => return Ok(()),
+        };
+        self.headset_written_at.insert(discriminant(&reading), Instant::now());
+        // Show the change at once; the next poll corrects it if needed.
+        self.note(reading);
         Ok(())
     }
 
@@ -232,7 +250,9 @@ impl Worker {
                 self.pending_auto_off = now.auto_off;
             }
             for s in now.changes_from(&before) {
-                self.act(Cmd::Headset(s))?;
+                if !self.headset_matches(s) {
+                    self.write_headset(s, false)?;
+                }
             }
         }
         self.status.write().unwrap().controlled_lighting.clone_from(&self.config.lighting);
@@ -260,7 +280,7 @@ impl Worker {
         }
     }
 
-    /// Sends every setting of the profile again.
+    /// Resends profile settings after a wake without an active scope.
     fn resend(&mut self) -> Result<(), TransportError> {
         if self.model.has_pointer_settings() {
             self.send(self.pointer_reports(None))?;
@@ -268,7 +288,9 @@ impl Worker {
         if self.model.is_headset() && !self.model.protocol.single_write_audio() {
             let now = self.config.headset.clone().unwrap_or_default();
             for s in now.changes_from(&HeadsetPrefs::default()) {
-                self.act(Cmd::Headset(s))?;
+                if !self.headset_matches(s) {
+                    self.write_headset(s, false)?;
+                }
             }
         }
         Ok(())
@@ -311,12 +333,17 @@ impl Worker {
     }
 
     fn note_audio_input(&mut self, bytes: &[u8]) {
-        if self.model.protocol == Protocol::QuadCast2S && bytes.starts_with(&[0x77, 0x0a])
-            && self.balance_written_at.is_some_and(|at| at.elapsed() < Duration::from_millis(50))
-        {
-            return;
-        }
         for reading in headset::decode(self.model.protocol, bytes) {
+            self.note_headset_reply(reading);
+        }
+    }
+
+    fn note_headset_reply(&mut self, reading: Reading) {
+        let key = match reading {
+            Reading::AutoOffSeconds(_) => discriminant(&Reading::AutoOff(0)),
+            _ => discriminant(&reading),
+        };
+        if self.headset_written_at.get(&key).is_none_or(|at| at.elapsed() >= HEADSET_REPLY_GUARD) {
             self.note(reading);
         }
     }
@@ -324,7 +351,27 @@ impl Worker {
     /// Link state as reported by a dongle.
     fn linked(&mut self, v: bool) {
         let mut s = self.status.write().unwrap();
-        self.woke |= v && s.link == Link::Asleep;
+        if v && s.link == Link::Asleep {
+            self.woke = true;
+            if self.model.is_headset() {
+                s.mic_muted = None;
+                s.mic_attached = None;
+                s.sidetone = None;
+                s.sidetone_volume = None;
+                s.auto_off = None;
+                s.auto_off_seconds = None;
+                s.voice_prompts = None;
+                s.surround = None;
+                s.device_profile = None;
+                s.audio = None;
+                s.polar_pattern = None;
+                s.monitor_balance = None;
+                s.balance_status = None;
+                if let Some(plan) = &self.plan {
+                    plan.baseline.lock().unwrap().forget_unowned();
+                }
+            }
+        }
         s.link = if v { Link::Ready } else { Link::Asleep };
     }
 

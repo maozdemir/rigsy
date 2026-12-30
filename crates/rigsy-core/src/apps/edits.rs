@@ -57,7 +57,7 @@ pub fn set_for_with_everywhere(
         }
     } else {
         let i = index(profile, scope)?;
-        let old = effective(profile, scope)?;
+        let (old, mut old_warnings) = resolve(profile, Some(&profile.app_settings[i]));
         for value in everywhere {
             if value.setting == Setting::Macros {
                 changed.macros = value
@@ -151,8 +151,11 @@ pub fn set_for_with_everywhere(
             app.macros = (!own.is_empty()).then_some(own);
         }
         let (_, warnings) = resolve(&changed, entry(&changed, scope)?);
-        if let Some(error) = warnings.into_iter().next() {
-            return Err(EditError::Invalid(error));
+        for warning in warnings {
+            let Some(i) = old_warnings.iter().position(|old| *old == warning) else {
+                return Err(EditError::Invalid(warning));
+            };
+            old_warnings.swap_remove(i);
         }
     }
     changed.validate()?;

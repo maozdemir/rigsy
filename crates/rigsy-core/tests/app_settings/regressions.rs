@@ -54,6 +54,37 @@ fn invalid_app_edit_returns_the_validation_message() {
 }
 
 #[test]
+fn an_app_edit_ignores_existing_warnings_and_refuses_new_ones() {
+    let (mut profile, game) = profile_with_app();
+    let buttons = Buttons {
+        back: Binding::Macro("Missing".into()),
+        ..Buttons::default()
+    };
+    profile.app_settings[0]
+        .devices
+        .entry("a-dart".into())
+        .or_default()
+        .insert("buttons".into(), toml::Value::try_from(buttons).unwrap());
+    let id = "pulsefire-dart";
+    profile.devices.entry(id.into()).or_default().buttons = Some(Buttons::default());
+    let mut edit = apps::effective(&profile, &game).unwrap();
+    let buttons = edit.devices.get_mut(id).unwrap().buttons.as_mut().unwrap();
+    buttons.back = Binding::Disabled;
+    apps::set_for_settings(&mut profile, &game, &edit, &[(id, Setting::Buttons)]).unwrap();
+    assert_eq!(apps::effective(&profile, &game).unwrap(), edit);
+
+    let saved = profile.clone();
+    edit.devices.get_mut(id).unwrap().buttons.as_mut().unwrap().left = Binding::Disabled;
+    assert_eq!(
+        apps::set_for_settings(&mut profile, &game, &edit, &[(id, Setting::Buttons)])
+            .unwrap_err()
+            .to_string(),
+        "pulsefire-dart: keep a left click on at least one button."
+    );
+    assert_eq!(profile, saved);
+}
+
+#[test]
 fn macros_overlay_and_a_removed_macro_does_not_block_everywhere() {
     let (mut profile, game) = profile_with_app();
     let named = |name: &str| Macro {

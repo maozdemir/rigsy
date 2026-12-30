@@ -7,7 +7,11 @@ impl Worker {
         if first {
             self.configure_base(false)?;
         }
-        self.resolve_plan()
+        self.listen()?;
+        if !self.woke || !self.model.is_headset() {
+            self.resolve_plan()?;
+        }
+        Ok(())
     }
 
     pub(super) fn configure_base(&mut self, woke: bool) -> Result<(), TransportError> {
@@ -56,6 +60,8 @@ impl Worker {
     }
 
     pub(super) fn restore(&mut self) -> Result<(), TransportError> {
+        self.waiting_for_headset_status = false;
+        self.listen()?;
         if let Some(plan) = &mut self.plan {
             plan.restore();
             self.resolve_plan()?;

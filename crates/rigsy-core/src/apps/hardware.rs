@@ -65,6 +65,10 @@ pub(crate) struct Baseline {
 }
 
 impl Baseline {
+    pub(crate) fn forget_unowned(&mut self) {
+        self.values.retain(|key, _| self.owned.contains(key));
+    }
+
     pub(crate) fn resolve(
         &mut self, base: &DeviceConfig, desired: &DeviceConfig, status: &Status,
     ) -> DeviceConfig {
