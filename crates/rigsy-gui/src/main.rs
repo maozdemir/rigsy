@@ -21,7 +21,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use eframe::egui::{self, pos2, vec2, Align2, Color32, Rect, Sense, Stroke, StrokeKind, Ui};
+use eframe::egui::{self, pos2, vec2, Align2, Color32, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 use rigsy_core::{
     autoswitch::{self, Watcher},
     effects::{Effect, Lighting},
@@ -107,36 +107,67 @@ fn run() -> anyhow::Result<Option<(Verified, bool)>> {
     Ok(verified.map(|file| (file, relaunch)))
 }
 
-/// Rigsy's mark: two posts with a line run between them.
+/// Rigsy's mark: an R whose leg ends in a control knob. Positions are shares
+/// of the icon's square.
+const MARK_LINE: f32 = 0.11;
+const MARK_LEG: [Vec2; 2] = [vec2(0.49, 0.54), vec2(0.621, 0.693)];
+const MARK_KNOB: Vec2 = vec2(0.67, 0.75);
+const MARK_KNOB_RADIUS: f32 = 0.075;
+const MARK_KNOB_LINE: f32 = 0.06;
+
+/// The stem and bowl, as one line.
+fn mark_body() -> Vec<Vec2> {
+    let mut points = vec![vec2(0.32, 0.78), vec2(0.32, 0.24)];
+    points.extend((0..=16).map(|i| {
+        let (sin, cos) = (std::f32::consts::PI * i as f32 / 16.0).sin_cos();
+        vec2(0.51 + 0.15 * sin, 0.39 - 0.15 * cos)
+    }));
+    points.push(vec2(0.32, 0.54));
+    points
+}
+
 fn mark(p: &egui::Painter, r: Rect, ink: Color32) {
-    let s = r.width();
-    let at = |x: f32, y: f32| r.min + vec2(x, y) * s;
-    for x in [0.2, 0.8] {
-        p.line_segment([at(x, 0.12), at(x, 0.88)], Stroke::new(s * 0.13, ink));
+    // Without the icon's square around it, the letter fills the space.
+    let s = r.width() * 1.4;
+    let at = |v: Vec2| r.center() + (v - vec2(0.52, 0.52)) * s;
+    let line = Stroke::new(s * MARK_LINE, ink);
+    let body: Vec<_> = mark_body().into_iter().map(at).collect();
+    for corner in [body[0], body[1], body[body.len() - 1]] {
+        p.circle_filled(corner, s * MARK_LINE / 2.0, ink);
     }
-    p.line_segment([at(0.2, 0.68), at(0.8, 0.32)], Stroke::new(s * 0.09, ink));
+    p.line(body, line);
+    p.line_segment(MARK_LEG.map(at), line);
+    p.circle_stroke(at(MARK_KNOB), s * MARK_KNOB_RADIUS, Stroke::new(s * MARK_KNOB_LINE, ink));
 }
 
 fn icon() -> egui::IconData {
     const N: usize = 64;
-    let mut rgba = vec![0u8; N * N * 4];
-    for y in 0..N {
-        for x in 0..N {
-            let (u, v) = (x as f32 / 63.0, y as f32 / 63.0);
-            // Rounded square, two posts, one diagonal.
-            let (dx, dy) = (((u - 0.5).abs() - 0.3).max(0.0), ((v - 0.5).abs() - 0.3).max(0.0));
-            if dx.hypot(dy) > 0.2 {
-                continue;
-            }
-            let post = ((u - 0.3).abs() < 0.05 || (u - 0.7).abs() < 0.05) && (v - 0.5).abs() < 0.29;
-            let line = (0.3..=0.7).contains(&u) && (v - (0.63 - (u - 0.3) * 0.65)).abs() < 0.045;
-            let c = if post || line { WELL } else { ACCENT };
-            rgba[(y * N + x) * 4..][..4].copy_from_slice(&c.to_array());
-        }
+    let to_segment = |p: Vec2, a: Vec2, b: Vec2| {
+        let t = ((p - a).dot(b - a) / (b - a).length_sq()).clamp(0.0, 1.0);
+        (p - a - (b - a) * t).length()
+    };
+    // Share of a pixel covered, from its distance to an edge.
+    let cover = |outside: f32| (0.5 - outside * N as f32).clamp(0.0, 1.0);
+    let body = mark_body();
+    let mut rgba = Vec::with_capacity(N * N * 4);
+    for i in 0..N * N {
+        let p = vec2((i % N) as f32 + 0.5, (i / N) as f32 + 0.5) / N as f32;
+        let tile = vec2(((p.x - 0.5).abs() - 0.29).max(0.0), ((p.y - 0.5).abs() - 0.29).max(0.0));
+        let line = body
+            .windows(2)
+            .map(|w| to_segment(p, w[0], w[1]))
+            .fold(to_segment(p, MARK_LEG[0], MARK_LEG[1]), f32::min);
+        let knob = ((p - MARK_KNOB).length() - MARK_KNOB_RADIUS).abs();
+        // The knob's hole stays clear of the leg's round end.
+        let hole = (p - MARK_KNOB).length() < MARK_KNOB_RADIUS - MARK_KNOB_LINE / 2.0;
+        let line = if hole { 0.0 } else { cover(line - MARK_LINE / 2.0) };
+        let ink = line.max(cover(knob - MARK_KNOB_LINE / 2.0));
+        let c = ACCENT.lerp_to_gamma(WELL, ink);
+        let alpha = (cover(tile.length() - 0.21) * 255.0).round() as u8;
+        rgba.extend([c.r(), c.g(), c.b(), alpha]);
     }
     egui::IconData { rgba, width: N as u32, height: N as u32 }
 }
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
     Lighting,
