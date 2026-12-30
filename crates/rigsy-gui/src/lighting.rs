@@ -55,21 +55,22 @@ impl LightUi {
 
     /// Applies a click or drag on the device drawing.
     pub fn touch(&mut self, c: &mut DeviceConfig, t: Touch, extend: bool) {
-        let layer = c
-            .lighting
-            .as_mut()
-            .and_then(|l| l.layers.get_mut(self.layer));
-        if let Some(Layer {
-            effect: Effect::Paint { leds },
-            ..
-        }) = layer
-        {
+        let paint = c.lighting.as_mut().and_then(|lighting| {
+            match &mut lighting.layers.get_mut(self.layer)?.effect {
+                Effect::Paint { leds } => Some((leds, &mut lighting.off)),
+                _ => None,
+            }
+        });
+        if let Some((leds, off)) = paint {
             let (Touch::Hit(names) | Touch::Box(names)) = t;
             for n in names {
-                if self.erase {
-                    leds.remove(&n);
+                let changed = if self.erase {
+                    leds.remove(&n).is_some()
                 } else {
-                    leds.insert(n, self.brush);
+                    leds.insert(n, self.brush) != Some(self.brush)
+                };
+                if changed {
+                    *off = false;
                 }
             }
             return;
@@ -126,15 +127,24 @@ pub fn show(ui: &mut Ui, s: &mut LightUi, c: &mut DeviceConfig, layout: &Layout)
         s.layer = 0;
         return;
     };
+    if !lights_on(lighting)
+        && setting(ui, "Lights off", "", |ui| {
+            main_button(ui, "Turn on").clicked()
+        })
+    {
+        turn_on_lights(lighting);
+    }
+    let before = lighting.off.then(|| lighting.clone());
     s.layer = s.layer.min(lighting.layers.len().saturating_sub(1));
     if let Some(layer) = lighting.layers.get_mut(s.layer) {
         ui.push_id(s.layer, |ui| {
             properties::show(ui, s, layer, layout, &mut lighting.brightness)
         });
-    } else {
-        ui.weak("Lights off. Add a layer to turn them on.");
     }
     disclosure(ui, "Layers", |ui| layers::show(ui, s, lighting));
+    if before.is_some_and(|before| before != *lighting) {
+        lighting.off = false;
+    }
     if setting(
         ui,
         "Stored effect",
@@ -143,6 +153,27 @@ pub fn show(ui: &mut Ui, s: &mut LightUi, c: &mut DeviceConfig, layout: &Layout)
     ) {
         c.lighting = None;
     }
+}
+
+pub(super) fn lights_on(lights: &Lighting) -> bool {
+    !lights.off && lights.layers.iter().any(|layer| layer.enabled)
+}
+
+pub(super) fn turn_on_lights(lights: &mut Lighting) {
+    if lights.layers.is_empty() {
+        lights.layers = default_lights().layers;
+    } else if !lights.layers.iter().any(|layer| layer.enabled) {
+        for layer in &mut lights.layers {
+            layer.enabled = true;
+        }
+    }
+    lights.off = false;
+}
+
+pub(super) fn default_lights() -> Lighting {
+    Lighting::single(Effect::Solid {
+        color: Rgb(255, 180, 107),
+    })
 }
 
 fn stored_effect(ui: &mut Ui) -> Option<Lighting> {

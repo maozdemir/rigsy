@@ -106,9 +106,21 @@ impl Controller {
             self.leaving_edit = false;
             let returning = matches!(&foreground, Foreground::App(app) if self.active.as_ref()
                 .is_some_and(|exe| matching(profile, exe) == matching(profile, &app.exe)));
-            if !returning {
-                self.active = None;
-                self.lost_since = None;
+            match &foreground {
+                Foreground::App(app)
+                    if self.edit_scope.as_ref().is_some_and(|scope| {
+                        *scope != Scope::Everywhere && *scope == matching(profile, &app.exe)
+                    }) =>
+                {
+                    // The editor already applies this app, including on its first return.
+                    self.active = Some(app.exe.clone());
+                    self.lost_since = None;
+                }
+                _ if !returning => {
+                    self.active = None;
+                    self.lost_since = None;
+                }
+                _ => {}
             }
         }
         self.foreground = foreground;

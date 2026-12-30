@@ -1,6 +1,44 @@
 use super::*;
 
 #[test]
+fn returning_to_an_app_added_in_the_background_keeps_its_preview() {
+    let ms = Duration::from_millis;
+    for return_at in [200, 900] {
+        let mut profile = Profile::new("Default");
+        let mut controller = Controller::default();
+        controller.observe(&profile, Foreground::Rigsy, ms(0));
+        let game = apps::add(&mut profile, "Game", ["game.exe"]).unwrap();
+        let mut edited = apps::effective(&profile, &game).unwrap();
+        edited.devices.entry("headset".into()).or_default().headset = Some(profile::HeadsetPrefs {
+            sidetone: Some(true),
+            ..Default::default()
+        });
+        apps::set_for(&mut profile, &game, &edited).unwrap();
+        controller.set_edit_scope(Some(game.clone()));
+
+        let mut applied = apps::effective(&profile, &Scope::Everywhere).unwrap();
+        let mut transitions = Vec::new();
+        let mut apply = |controller: &mut Controller, at| {
+            let next = controller.effective_profile(&profile, ms(at)).unwrap();
+            if let Some(change) = apps::Transition::between(Some(&applied), next) {
+                applied = change.profile;
+                transitions.push(applied.clone());
+            }
+        };
+        apply(&mut controller, 100);
+        controller.observe(
+            &profile,
+            Foreground::App(apps::AppInfo::new("game.exe", "Game")),
+            ms(return_at),
+        );
+        for at in [return_at, return_at + 399, return_at + 400] {
+            apply(&mut controller, at);
+        }
+        assert_eq!(transitions, [edited], "return at {return_at} ms");
+    }
+}
+
+#[test]
 fn unrelated_app_edit_keeps_the_sound_engine_paused() {
     let (mut profile, game) = profile_with_app();
     let id = rigsy_core::engine::DEVICE;

@@ -57,7 +57,7 @@ fn quick_monitor(
     let mut on = shown;
     rows.edit_with_undo(
         edits,
-        Row::new("Mic monitoring"),
+        Row::new("Mic monitoring").for_setting(Setting::Sidetone),
         &mut on,
         |ui, value| { switch(ui, "Mic monitoring", value); },
         on_off,
@@ -87,7 +87,7 @@ fn quick_mute(
         } else {
             None
         },
-        ..Row::new("Microphone")
+        ..Row::new("Microphone").for_setting(Setting::MicMute)
     };
     if writable {
         let mut next = muted;
@@ -124,7 +124,7 @@ fn quick_sound_engine(
         edits,
         Row {
             disabled_reason: reason,
-            ..Row::new("Sound engine")
+            ..Row::new("Sound engine").for_setting(Setting::SoundEngine)
         },
         &mut prefs,
         |ui, prefs| {

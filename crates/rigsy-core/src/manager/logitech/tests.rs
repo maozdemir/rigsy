@@ -6,12 +6,13 @@ mod safety;
 #[derive(Default)]
 pub(super) struct Mouse {
     pub(super) sim: G502,
-    requests: Vec<Vec<u8>>,
+    pub(super) requests: Vec<Vec<u8>>,
     override_dpi: Option<u16>,
     reply: Option<Vec<u8>>,
     other_type: Option<u8>,
     pub(super) drop_mode_lookup: bool,
     pub(super) drop_dpi_list: bool,
+    pub(super) drop_live_writes: bool,
     late: Option<Vec<u8>>,
     release_late: bool,
 }
@@ -20,6 +21,10 @@ impl Transport for Mouse {
     fn send(&mut self, report: &Report) -> Result<(), TransportError> {
         let b = &report.bytes;
         self.requests.push(b.clone());
+        if self.drop_live_writes && matches!((b[2], b[3] >> 4), (7, 3) | (11, 2)) {
+            self.reply = None;
+            return Ok(());
+        }
         self.sim.send(report)?;
         self.reply = self.sim.poll()?;
         if self.drop_dpi_list && b[2] == 7 && b[3] >> 4 == 1 {

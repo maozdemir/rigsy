@@ -15,6 +15,7 @@ pub struct Question {
 
 pub enum ScopeEdit {
     Reset(Setting),
+    Undo(Vec<(Setting, SettingValue)>),
     Save(String),
     Cancel,
 }
@@ -22,6 +23,7 @@ pub enum ScopeEdit {
 struct Rows {
     editing_app: bool,
     values: Vec<(Setting, String)>,
+    overrides: Option<Vec<(Setting, SettingValue)>>,
     last: Option<(String, Vec<Setting>)>,
     question: Option<Question>,
     action: std::sync::Mutex<Option<ScopeEdit>>,
@@ -66,10 +68,25 @@ impl ScopedRows {
             _ => None,
         };
         let editing_app = *scope != Scope::Everywhere;
+        let overrides = match scope {
+            Scope::App(name) => base
+                .app_settings
+                .iter()
+                .find(|app| app.name == *name)
+                .map(|app| {
+                    let patch = app.devices.get(device);
+                    Setting::DEVICE_SETTINGS
+                        .iter()
+                        .filter_map(|&setting| Some((setting, patch?.get(setting.key())?.clone())))
+                        .collect()
+                }),
+            Scope::Everywhere => None,
+        };
         let rows = (editing_app || last.is_some() || question.is_some()).then(|| {
             Arc::new(Rows {
                 editing_app,
                 values,
+                overrides,
                 last,
                 question,
                 action: Default::default(),
@@ -94,6 +111,17 @@ impl ScopedRows {
 pub(super) fn editing_app(ui: &Ui) -> bool {
     ui.data(|data| data.get_temp::<Arc<Rows>>(Id::unique(ROWS)))
         .is_some_and(|rows| rows.editing_app)
+}
+
+pub(super) fn scoped_overrides(ui: &Ui) -> Option<Vec<(Setting, SettingValue)>> {
+    ui.data(|data| data.get_temp::<Arc<Rows>>(Id::unique(ROWS)))
+        .and_then(|rows| rows.overrides.clone())
+}
+
+pub(super) fn undo_scoped(ui: &Ui, previous: Vec<(Setting, SettingValue)>) {
+    if let Some(rows) = ui.data(|data| data.get_temp::<Arc<Rows>>(Id::unique(ROWS))) {
+        *rows.action.lock().unwrap() = Some(ScopeEdit::Undo(previous));
+    }
 }
 
 pub(super) fn row_scope(ui: &Ui, setting: Option<Setting>) -> Option<RowScope> {
@@ -209,35 +237,6 @@ pub fn own_setting_row<R>(ui: &mut Ui, setting: Setting, body: impl FnOnce(&mut 
             body(ui)
         })
         .inner
-}
-
-pub(super) fn setting_for_row(title: &str) -> Option<Setting> {
-    Some(match title {
-        "DPI" => Setting::LiveDpi,
-        "Polling interval" | "Polling interval (ms)" => Setting::LivePollRate,
-        "Polling rate" => Setting::PollRate,
-        "Low battery warning" => Setting::LowBatteryWarning,
-        "Lighting" => Setting::Lighting,
-        "Brightness" => Setting::Brightness,
-        "Sidetone" | "Mic monitoring" => Setting::Sidetone,
-        "Monitoring level" => Setting::SidetoneVolume,
-        "Auto off" => Setting::AutoOff,
-        "Voice prompts" => Setting::VoicePrompts,
-        "Polar pattern" => Setting::PolarPattern,
-        "Monitor balance" => Setting::MonitorBalance,
-        "High-pass filter" | "Low-pass filter" => Setting::Filters,
-        "Engine status" | "Sound engine" => Setting::SoundEngine,
-        "Surround" => Setting::Surround,
-        "Room" => Setting::Room,
-        "Distance" => Setting::Distance,
-        "Front width" => Setting::FrontWidth,
-        "Rear width" => Setting::RearWidth,
-        "Engine equaliser" => Setting::SoundEqualiser,
-        "Bass" => Setting::Bass,
-        "Mic clean-up" => Setting::MicCleanup,
-        "Microphone" => Setting::MicMute,
-        _ => return None,
-    })
 }
 
 fn display(setting: Setting, value: Option<&SettingValue>) -> String {

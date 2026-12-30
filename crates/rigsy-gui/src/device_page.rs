@@ -1,9 +1,14 @@
 use super::*;
 use crate::home::put_config;
-use rigsy_core::layout::{Body, Layout};
-use rigsy_core::apps::Setting;
+use rigsy_core::{
+    apps::{self, Scope, Setting, SettingValue},
+    layout::{Body, Layout},
+};
 
 use crate::ui::{palette::Palette, parts::*};
+
+#[cfg(test)]
+mod tests;
 
 impl App {
     pub(super) fn device_page(&mut self, ui: &mut Ui, d: &Arc<Device>) {
@@ -29,10 +34,29 @@ impl App {
         if config != old {
             put_config(&mut profile, &d.id, config);
         }
-        if let Some(edit) = edit {
-            update_bindings(&mut profile, &edit);
+        if let Some(edit) = &edit {
+            update_bindings(&mut profile, edit);
         }
-        self.edit_scoped(&d.id, &st, &before, profile, action);
+        if let (None, false, Some(MacroEdit::Renamed(old, new))) = (&action, self.has_app_scope(), &edit)
+        {
+            self.rename_everywhere_macro(&profile, old, new);
+        } else {
+            self.edit_scoped(&d.id, &st, &before, profile, action);
+        }
+    }
+
+    fn rename_everywhere_macro(&mut self, edited: &Profile, old: &str, new: &str) {
+        let mut next = self.list[self.current].clone();
+        rename_app_bindings(&mut next, old, new);
+        match apps::set_for(&mut next, &Scope::Everywhere, edited) {
+            Ok(()) => {
+                self.commit();
+                self.list[self.current] = next;
+                self.push();
+                self.commit();
+            }
+            Err(error) => self.rejected_edit = Some(error.to_string()),
+        }
     }
 
     pub(super) fn device_status_line(&self, ui: &mut Ui, d: &Device) {
@@ -157,13 +181,41 @@ fn update_bindings(profile: &mut Profile, edit: &MacroEdit) {
         for button in Button::ALL {
             let slot = bindings.get_mut(button);
             match (edit, &*slot) {
-                (MacroEdit::Renamed(old, new), Binding::Macro(n)) if n == old => {
-                    *slot = Binding::Macro(new.clone())
+                (MacroEdit::Renamed(old, new), Binding::Macro(name)) if name == old => {
+                    *slot = Binding::Macro(new.clone());
                 }
-                (MacroEdit::Deleted(old), Binding::Macro(n)) if n == old => {
-                    *slot = button.default_binding()
+                (MacroEdit::Deleted(old), Binding::Macro(name)) if name == old => {
+                    *slot = button.default_binding();
                 }
                 _ => {}
+            }
+        }
+    }
+}
+
+fn rename_app_bindings(profile: &mut Profile, old: &str, new: &str) {
+    let binding = |name: &str| {
+        SettingValue::try_from(Binding::Macro(name.into())).expect("bindings are TOML values")
+    };
+    let old_binding = binding(old);
+    let new_binding = binding(new);
+    for app in &mut profile.app_settings {
+        if app.macros.iter().flatten().any(|item| item.name == old)
+            || app.hidden_macros.contains(old)
+        {
+            continue;
+        }
+        for patch in app.devices.values_mut() {
+            let Some(buttons) = patch
+                .get_mut(Setting::Buttons.key())
+                .and_then(SettingValue::as_table_mut)
+            else {
+                continue;
+            };
+            for (_, binding) in buttons.iter_mut() {
+                if *binding == old_binding {
+                    *binding = new_binding.clone();
+                }
             }
         }
     }

@@ -37,7 +37,7 @@ fn quadcast(ui: &mut Ui, prefs: &mut HeadsetPrefs, st: &Status, reason: Option<&
         setting_row(
             ui,
             audio_row(
-                "Polar pattern",
+                Row::new("Polar pattern").for_setting(Setting::PolarPattern),
                 "Choose where the microphone picks up sound.",
                 reason,
             ),
@@ -52,11 +52,19 @@ fn quadcast(ui: &mut Ui, prefs: &mut HeadsetPrefs, st: &Status, reason: Option<&
         let relative = i16::from(balance) - i16::from(BALANCE_CENTRE);
         let detail = format!("Balance {relative:+}. Use the microphone dial for other positions.");
         let disabled = reason.or((relative == 0).then_some("Already centred."));
-        setting_row(ui, audio_row("Monitor balance", &detail, disabled), |ui| {
-            if crate::ui::parts::button(ui, "Centre").clicked() {
-                prefs.monitor_balance = Some(BALANCE_CENTRE);
-            }
-        });
+        setting_row(
+            ui,
+            audio_row(
+                Row::new("Monitor balance").for_setting(Setting::MonitorBalance),
+                &detail,
+                disabled,
+            ),
+            |ui| {
+                if crate::ui::parts::button(ui, "Centre").clicked() {
+                    prefs.monitor_balance = Some(BALANCE_CENTRE);
+                }
+            },
+        );
     }
 }
 
@@ -160,13 +168,21 @@ fn filters(ui: &mut Ui, audio: &AudioBlock, prefs: &mut HeadsetPrefs, reason: Op
             (1, "High-pass filter", "Reduce low-frequency sound."),
             (2, "Low-pass filter", "Reduce high-frequency sound."),
         ] {
-            setting_row(ui, audio_row(label, detail, disabled), |ui| {
-                let mut on = value & bit != 0;
-                if switch(ui, label, &mut on).changed() {
-                    value = if on { value | bit } else { value & !bit };
-                    prefs.filters = Some(value);
-                }
-            });
+            setting_row(
+                ui,
+                audio_row(
+                    Row::new(label).for_setting(Setting::Filters),
+                    detail,
+                    disabled,
+                ),
+                |ui| {
+                    let mut on = value & bit != 0;
+                    if switch(ui, label, &mut on).changed() {
+                        value = if on { value | bit } else { value & !bit };
+                        prefs.filters = Some(value);
+                    }
+                },
+            );
         }
     }
 }

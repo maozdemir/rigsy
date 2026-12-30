@@ -6,6 +6,7 @@ mod tests;
 const RETRY: Duration = Duration::from_millis(1500);
 const RESTORE_RETRY: Duration = Duration::from_millis(150);
 const MISSES_BEFORE_SLEEP: u8 = 3;
+const WRITE_ATTEMPTS: u8 = 5;
 
 pub(super) struct Slot {
     target: Target,
@@ -13,6 +14,8 @@ pub(super) struct Slot {
     pub(super) client: Option<(Arc<Device>, Receiver<Cmd>)>,
     desired: LivePointer,
     pending: LivePointer,
+    dpi_attempts: u8,
+    rate_attempts: u8,
     scope: slot_scope::Scope,
     /// Commands kept until the mouse answers again.
     waiting: Vec<Cmd>,
@@ -33,6 +36,8 @@ impl Slot {
             client: None,
             desired: LivePointer::default(),
             pending: LivePointer::default(),
+            dpi_attempts: 0,
+            rate_attempts: 0,
             scope: slot_scope::Scope::default(),
             waiting: Vec::new(),
             reapply: false,
@@ -136,6 +141,8 @@ impl Slot {
         self.client = publish(shared, &mut devices, path, model, name, status);
         self.desired = LivePointer::default();
         self.pending = LivePointer::default();
+        self.dpi_attempts = 0;
+        self.rate_attempts = 0;
         self.scope = slot_scope::Scope::default();
         self.waiting.clear();
         self.reapply = false;
@@ -198,29 +205,43 @@ impl Slot {
         let before = std::mem::replace(&mut self.desired, desired);
         if device.model.has_live_pointer() {
             let reapply = std::mem::take(&mut self.reapply);
+            if reapply || desired.dpi != before.dpi {
+                self.dpi_attempts = 0;
+            }
+            if reapply || desired.interval_ms != before.interval_ms {
+                self.rate_attempts = 0;
+            }
             self.pending.dpi = desired.dpi.filter(|_| {
-                reapply
-                    || desired.dpi != before.dpi
-                    || retry.dpi == desired.dpi
-                    || self.pending.dpi == desired.dpi
+                self.dpi_attempts < WRITE_ATTEMPTS
+                    && (reapply
+                        || desired.dpi != before.dpi
+                        || retry.dpi == desired.dpi
+                        || self.pending.dpi == desired.dpi)
             });
             self.pending.interval_ms = desired.interval_ms.filter(|_| {
-                reapply
-                    || desired.interval_ms != before.interval_ms
-                    || retry.interval_ms == desired.interval_ms
-                    || self.pending.interval_ms == desired.interval_ms
+                self.rate_attempts < WRITE_ATTEMPTS
+                    && (reapply
+                        || desired.interval_ms != before.interval_ms
+                        || retry.interval_ms == desired.interval_ms
+                        || self.pending.interval_ms == desired.interval_ms)
             });
             let mut changed = false;
             if let Some(dpi) = self.pending.dpi.take() {
+                self.dpi_attempts += 1;
                 if self.run(io, |s| change_dpi(s, dpi, &mut status)).is_err_and(|error| reading::link_fault(&error)) {
-                    self.pending.dpi = Some(dpi);
+                    self.pending.dpi = (self.dpi_attempts < WRITE_ATTEMPTS).then_some(dpi);
                 }
                 changed = true;
             }
             if status.link == Link::Ready {
                 if let Some(ms) = self.pending.interval_ms.take() {
-                    if self.run(io, |s| change_rate(s, ms, &mut status)).is_err_and(|error| reading::link_fault(&error)) {
-                        self.pending.interval_ms = Some(ms);
+                    self.rate_attempts += 1;
+                    if self
+                        .run(io, |s| change_rate(s, ms, &mut status))
+                        .is_err_and(|error| reading::link_fault(&error))
+                    {
+                        self.pending.interval_ms =
+                            (self.rate_attempts < WRITE_ATTEMPTS).then_some(ms);
                     }
                     changed = true;
                 }

@@ -1,5 +1,6 @@
 use eframe::egui::Ui;
 use rigsy_core::{
+    apps::Setting,
     engine::{State, Status, DEVICE},
     manager::Device,
     profile::{DeviceConfig, MicCleanup, Room, SoundPrefs},
@@ -79,7 +80,8 @@ fn start_stop(
     let running = prefs.active();
     let reason = unavailable
         .or((!running && status.state == State::InUse).then_some("Close NGENUITY first."));
-    let clicked = sound_row(ui, "Engine status", message, reason, |ui| {
+    let row = Row::new("Engine status").for_setting(Setting::SoundEngine);
+    let clicked = sound_row(ui, row, message, reason, |ui| {
         if running {
             button(ui, "Stop").clicked()
         } else {
@@ -109,7 +111,7 @@ fn controls(ui: &mut Ui, prefs: &mut SoundPrefs, reason: Option<&str>) {
     surround_rows(ui, prefs, (surround, room, distance, width), reason);
     if let Some(value) = gain(
         ui,
-        "Bass",
+        Setting::Bass,
         "Boost or reduce low frequencies.",
         bass,
         -6.0..=6.0,
@@ -121,7 +123,7 @@ fn controls(ui: &mut Ui, prefs: &mut SoundPrefs, reason: Option<&str>) {
     equaliser(ui, prefs, eq, reason);
     sound_row(
         ui,
-        "Mic clean-up",
+        Row::new("Mic clean-up").for_setting(Setting::MicCleanup),
         "Reduce background noise picked up by the microphone.",
         reason,
         |ui| {
@@ -142,7 +144,7 @@ fn controls(ui: &mut Ui, prefs: &mut SoundPrefs, reason: Option<&str>) {
 fn reset(ui: &mut Ui, prefs: &mut SoundPrefs, reason: Option<&str>) {
     if sound_row(
         ui,
-        "Reset sound engine",
+        Row::new("Reset sound engine"),
         "Restore all sound engine settings to their defaults.",
         reason,
         |ui| button(ui, "Reset").clicked(),
@@ -160,7 +162,7 @@ fn surround_rows(
     let (mut surround, mut room, distance, width) = values;
     sound_row(
         ui,
-        "Surround",
+        Row::new("Surround").for_setting(Setting::Surround),
         "Use spatial sound for games and chat.",
         reason,
         |ui| {
@@ -173,7 +175,7 @@ fn surround_rows(
         room_row(ui, prefs, &mut room, reason);
         if let Some(value) = gain(
             ui,
-            "Distance",
+            Setting::Distance,
             "Set the distance from the virtual speakers.",
             distance,
             0.1..=1.0,
@@ -187,24 +189,30 @@ fn surround_rows(
 }
 
 fn room_row(ui: &mut Ui, prefs: &mut SoundPrefs, room: &mut Room, reason: Option<&str>) {
-    sound_row(ui, "Room", "", reason, |ui| {
-        if drop_down(
-            ui,
-            "Room",
-            room,
-            &Room::ALL.map(|value| (value, value.label())),
-        )
-        .changed()
-        {
-            prefs.room = Some(*room);
-        }
-    });
+    sound_row(
+        ui,
+        Row::new("Room").for_setting(Setting::Room),
+        "",
+        reason,
+        |ui| {
+            if drop_down(
+                ui,
+                "Room",
+                room,
+                &Room::ALL.map(|value| (value, value.label())),
+            )
+            .changed()
+            {
+                prefs.room = Some(*room);
+            }
+        },
+    );
 }
 
 fn widths(ui: &mut Ui, prefs: &mut SoundPrefs, old: (f32, f32), reason: Option<&str>) {
     let front = gain(
         ui,
-        "Front width",
+        Setting::FrontWidth,
         "Set how far apart the front speakers sound.",
         old.0,
         0.0..=1.0,
@@ -214,7 +222,7 @@ fn widths(ui: &mut Ui, prefs: &mut SoundPrefs, old: (f32, f32), reason: Option<&
     .unwrap_or(old.0);
     let rear = gain(
         ui,
-        "Rear width",
+        Setting::RearWidth,
         "Set how far apart the rear speakers sound.",
         old.1,
         0.0..=1.0,
@@ -233,14 +241,18 @@ fn equaliser(ui: &mut Ui, prefs: &mut SoundPrefs, eq: [f32; 10], reason: Option<
     } else {
         "Flat"
     };
-    setting(ui, "Engine equaliser", "", |ui| ui.label(status));
+    setting_row(
+        ui,
+        Row::new("Engine equaliser").for_setting(Setting::SoundEqualiser),
+        |ui| ui.label(status),
+    );
     disclosure(ui, "Equaliser bands", |ui| {
         let mut gains = eq;
         for (band, value) in gains.iter_mut().enumerate() {
             let name = format!("Band {}", band + 1);
             if let Some(next) = sound_row(
                 ui,
-                &name,
+                Row::new(&name),
                 "Boost or reduce this frequency band.",
                 reason,
                 |ui| number(ui, &name, *value, -8.0..=8.0, 0.1, " dB"),
@@ -256,21 +268,26 @@ fn equaliser(ui: &mut Ui, prefs: &mut SoundPrefs, eq: [f32; 10], reason: Option<
 
 fn gain(
     ui: &mut Ui,
-    name: &str,
+    setting: Setting,
     description: &str,
     value: f32,
     range: std::ops::RangeInclusive<f32>,
     suffix: &str,
     reason: Option<&str>,
 ) -> Option<f32> {
-    sound_row(ui, name, description, reason, |ui| {
-        number(ui, name, value, range, 0.01, suffix)
-    })
+    let name = setting.label();
+    sound_row(
+        ui,
+        Row::new(name).for_setting(setting),
+        description,
+        reason,
+        |ui| number(ui, name, value, range, 0.01, suffix),
+    )
 }
 
 fn sound_row<R>(
     ui: &mut Ui,
-    title: &str,
+    row: Row<'_>,
     text: &str,
     reason: Option<&str>,
     control: impl FnOnce(&mut Ui) -> R,
@@ -280,7 +297,7 @@ fn sound_row<R>(
         Row {
             description: (!text.is_empty()).then_some(text),
             disabled_reason: reason,
-            ..Row::new(title)
+            ..row
         },
         control,
     )

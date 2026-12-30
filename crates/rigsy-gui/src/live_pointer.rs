@@ -1,5 +1,6 @@
 use eframe::egui::Ui;
 use rigsy_core::{
+    apps::Setting,
     manager::{Device, Link, Status},
     profile::{DeviceConfig, LivePointer},
     protocol::hidpp::DpiValue,
@@ -79,7 +80,7 @@ fn update_dpi(
         .then_some("This mouse did not report its supported DPI values.");
     let row = Row {
         disabled_reason: asleep.or(unavailable),
-        ..Row::new("DPI")
+        ..Row::new("DPI").for_setting(Setting::LiveDpi)
     };
     setting_row(ui, row, |ui| {
         ui.push_id(id, |ui| dpi_slider(ui, &values, dpi)).inner
@@ -131,8 +132,7 @@ fn polling(
         Row {
             description: Some(description),
             disabled_reason: why,
-            setting: Some(rigsy_core::apps::Setting::LivePollRate),
-            ..Row::new("Polling rate")
+            ..Row::new("Polling rate").for_setting(Setting::LivePollRate)
         },
         |ui| {
             if why.is_some() {
@@ -176,25 +176,23 @@ pub(super) fn quick_rate(
     let labels: Vec<_> = intervals.iter().copied().map(rate_label).collect();
     let options = rate_choices(&intervals, &labels, live.interval_ms.is_none());
     let mut prefs = config.live_pointer.unwrap_or_default();
-    let old = prefs;
-    rows.edit(
+    let shown = prefs.interval_ms.or(live.interval_ms);
+    let mut rate = shown;
+    rows.edit_with_undo(
         edits,
         Row {
-            setting: Some(rigsy_core::apps::Setting::LivePollRate),
             disabled_reason: (live.onboard == Some(true)).then_some("Set by the mouse."),
-            ..Row::new("Polling rate")
+            ..Row::new("Polling rate").for_setting(Setting::LivePollRate)
         },
-        &mut prefs.interval_ms,
+        &mut rate,
         |ui, interval| {
-            let mut shown = interval.or(live.interval_ms);
-            if drop_down(ui, "Polling rate", &mut shown, &options).changed() {
-                *interval = shown;
-            }
+            drop_down(ui, "Polling rate", interval, &options);
         },
-        |interval| interval.or(live.interval_ms).map_or_else(|| "Unavailable".into(), rate_label),
+        |interval| interval.map_or_else(|| "Unavailable".into(), rate_label),
     );
-    if prefs != old {
-        config.live_pointer = Some(prefs);
+    if rate != shown {
+        prefs.interval_ms = rate;
+        config.live_pointer = (prefs != LivePointer::default()).then_some(prefs);
     }
     true
 }

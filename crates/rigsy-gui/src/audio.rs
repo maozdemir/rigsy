@@ -3,6 +3,7 @@ mod newer;
 
 use eframe::egui::Ui;
 use rigsy_core::{
+    apps::Setting,
     manager::{Device, Link, Status},
     profile::{DeviceConfig, HeadsetPrefs},
     protocol::{
@@ -71,7 +72,11 @@ fn voice_and_surround(
     if voice_prompts {
         setting_row(
             ui,
-            audio_row("Voice prompts", "Speak power and battery messages.", reason),
+            audio_row(
+                Row::new("Voice prompts").for_setting(Setting::VoicePrompts),
+                "Speak power and battery messages.",
+                reason,
+            ),
             |ui| {
                 let mut on = new.voice_prompts.or(st.voice_prompts).unwrap_or(true);
                 if switch(ui, "Voice prompts", &mut on).changed() {
@@ -98,7 +103,7 @@ fn monitoring(
         setting_row(
             ui,
             audio_row(
-                "Mic monitoring",
+                Row::new("Mic monitoring").for_setting(Setting::Sidetone),
                 "Hear your own voice in the headset.",
                 reason,
             ),
@@ -112,9 +117,15 @@ fn monitoring(
     }
     if can.sidetone_volume {
         let old = prefs.sidetone_volume.or(st.sidetone_volume).unwrap_or(0);
-        if let Some(level) = setting_row(ui, audio_row("Monitoring level", "", reason), |ui| {
-            number(ui, "Monitoring level", f32::from(old), 0.0..=16.0, 1.0, "")
-        }) {
+        if let Some(level) = setting_row(
+            ui,
+            audio_row(
+                Row::new("Monitoring level").for_setting(Setting::SidetoneVolume),
+                "",
+                reason,
+            ),
+            |ui| number(ui, "Monitoring level", f32::from(old), 0.0..=16.0, 1.0, ""),
+        ) {
             prefs.sidetone_volume = Some(level as u8);
         }
     }
@@ -131,22 +142,30 @@ fn mute(
     if let Some(mut muted) = prefs.mic_muted.or(st.mic_muted) {
         let state = if muted { "Muted" } else { "Live" };
         let disabled = reason.or((!writable).then_some(read_only));
-        setting_row(ui, audio_row("Microphone", "", disabled), |ui| {
-            if writable {
-                if drop_down(
-                    ui,
-                    "Microphone",
-                    &mut muted,
-                    &[(false, "Live"), (true, "Muted")],
-                )
-                .changed()
-                {
-                    prefs.mic_muted = Some(muted);
+        setting_row(
+            ui,
+            audio_row(
+                Row::new("Microphone").for_setting(Setting::MicMute),
+                "",
+                disabled,
+            ),
+            |ui| {
+                if writable {
+                    if drop_down(
+                        ui,
+                        "Microphone",
+                        &mut muted,
+                        &[(false, "Live"), (true, "Muted")],
+                    )
+                    .changed()
+                    {
+                        prefs.mic_muted = Some(muted);
+                    }
+                } else {
+                    ui.label(state);
                 }
-            } else {
-                ui.label(state);
-            }
-        });
+            },
+        );
         if st.mic_attached == Some(false) {
             notice(ui, Severity::Warning, "The microphone is unplugged.");
         }
@@ -166,25 +185,33 @@ fn auto_off(
         .filter(|_| value.is_none())
         .map(|s| format!("Current setting is {s} seconds."));
     let description = unknown.as_deref().unwrap_or("");
-    setting_row(ui, audio_row("Auto off", description, reason), |ui| {
-        let options = [
-            (Some(0), "Never"),
-            (Some(10), "10 min"),
-            (Some(20), "20 min"),
-            (Some(30), "30 min"),
-            (Some(60), "1 hour"),
-        ];
-        if drop_down(
-            ui,
-            "Auto off",
-            &mut value,
-            &options[..if one_hour { 5 } else { 4 }],
-        )
-        .changed()
-        {
-            prefs.auto_off = value;
-        }
-    });
+    setting_row(
+        ui,
+        audio_row(
+            Row::new("Auto off").for_setting(Setting::AutoOff),
+            description,
+            reason,
+        ),
+        |ui| {
+            let options = [
+                (Some(0), "Never"),
+                (Some(10), "10 min"),
+                (Some(20), "20 min"),
+                (Some(30), "30 min"),
+                (Some(60), "1 hour"),
+            ];
+            if drop_down(
+                ui,
+                "Auto off",
+                &mut value,
+                &options[..if one_hour { 5 } else { 4 }],
+            )
+            .changed()
+            {
+                prefs.auto_off = value;
+            }
+        },
+    );
 }
 
 fn unavailable(st: &Status) -> Option<&str> {
@@ -195,11 +222,11 @@ fn unavailable(st: &Status) -> Option<&str> {
     }
 }
 
-fn audio_row<'a>(title: &'a str, text: &'a str, reason: Option<&'a str>) -> Row<'a> {
+fn audio_row<'a>(row: Row<'a>, text: &'a str, reason: Option<&'a str>) -> Row<'a> {
     Row {
         description: (!text.is_empty()).then_some(text),
         disabled_reason: reason,
-        ..Row::new(title)
+        ..row
     }
 }
 

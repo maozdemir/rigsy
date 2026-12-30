@@ -66,6 +66,7 @@ impl App {
                     self.commit();
                 }
             }
+            Some(ScopeEdit::Undo(previous)) => self.undo_row(id, before, &edited, previous),
             Some(ScopeEdit::Save(answer)) => self.save_baseline(id, status, &answer),
             None if *before != edited => {
                 let touched = apps::changed_settings(before, &edited);
@@ -75,6 +76,44 @@ impl App {
                 self.submit_scoped(id, status, edited, touched, Vec::new());
             }
             None => {}
+        }
+    }
+
+    fn undo_row(
+        &mut self,
+        id: &str,
+        before: &Profile,
+        edited: &Profile,
+        previous: Vec<(Setting, SettingValue)>,
+    ) {
+        let Scope::App(name) = &self.app_scope.selected else {
+            return;
+        };
+        let mut next = self.list[self.current].clone();
+        let Some(app) = next.app_settings.iter_mut().find(|app| app.name == *name) else {
+            return;
+        };
+        let patch = app.devices.entry(id.into()).or_default();
+        for (device, setting) in apps::changed_settings(before, edited) {
+            if device == id {
+                if let Some((_, value)) = previous.iter().find(|(key, _)| *key == setting) {
+                    patch.insert(setting.key().into(), value.clone());
+                } else {
+                    patch.remove(setting.key());
+                }
+            }
+        }
+        if patch.is_empty() {
+            app.devices.remove(id);
+        }
+        if let Err(error) = next.validate() {
+            self.rejected_edit = Some(error);
+        } else {
+            self.commit();
+            self.list[self.current] = next;
+            self.app_scope.edit = None;
+            self.push();
+            self.commit();
         }
     }
 

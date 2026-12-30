@@ -78,3 +78,55 @@ fn app_dpi_is_sent_again_after_sleep() {
     slot.tick(&mut mouse, Instant::now());
     assert_eq!(mouse.sim.dpi, 2000);
 }
+
+#[test]
+fn unanswered_live_writes_stop_after_five_until_change_or_wake() {
+    for (dpi, rate, feature, function) in [(Some(2000), None, 7, 3), (None, Some(4), 11, 2)] {
+        let mut slot = Slot::new(Target::ReceiverSlot(1));
+        let shared = Shared::default();
+        let mut mouse = Mouse::default();
+        let device = start(&mut slot, &shared, &mut mouse);
+        mouse.drop_live_writes = true;
+        let now = Instant::now();
+        let writes = |mouse: &Mouse| {
+            mouse
+                .requests
+                .iter()
+                .filter(|r| r[2] == feature && r[3] >> 4 == function)
+                .count()
+        };
+        let tick = |slot: &mut Slot, mouse: &mut Mouse, from: u64, to: u64| {
+            for i in from..to {
+                slot.tick(mouse, now + Duration::from_secs(i * 2));
+            }
+        };
+        device.send(Cmd::Configure(Box::new(profile(dpi, rate)), Vec::new()));
+        tick(&mut slot, &mut mouse, 0, 20);
+        assert_eq!(writes(&mouse), 5);
+        let live = device.status().live_pointer;
+        assert!(if dpi.is_some() {
+            live.dpi_notice
+        } else {
+            live.rate_notice
+        }
+        .is_some());
+        assert!(slot.ready());
+        device.retry_live_pointer(LivePointer {
+            dpi,
+            interval_ms: rate,
+        });
+        tick(&mut slot, &mut mouse, 20, 30);
+        assert_eq!(writes(&mouse), 5);
+
+        slot.sleep();
+        slot.discover(&shared, "sim:test", &mut mouse);
+        tick(&mut slot, &mut mouse, 30, 50);
+        assert_eq!(writes(&mouse), 10);
+        device.send(Cmd::Configure(
+            Box::new(profile(dpi.map(|_| 2200), rate.map(|_| 8))),
+            Vec::new(),
+        ));
+        tick(&mut slot, &mut mouse, 50, 70);
+        assert_eq!(writes(&mouse), 15);
+    }
+}

@@ -2,14 +2,14 @@ use super::*;
 use egui::{accesskit, pos2, vec2, Context, Event, FullOutput, RawInput, Rect, Shape};
 use rigsy_core::apps::{App as AppRule, Scope};
 
-fn context() -> Context {
+pub(crate) fn context() -> Context {
     let ctx = Context::default();
     ctx.enable_accesskit();
     crate::ui::install(&ctx);
     ctx
 }
 
-fn frame(ctx: &Context, events: Vec<Event>, body: impl FnMut(&mut Ui)) -> FullOutput {
+pub(crate) fn frame(ctx: &Context, events: Vec<Event>, body: impl FnMut(&mut Ui)) -> FullOutput {
     let mut output = ctx.run_ui(
         RawInput {
             screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 700.0))),
@@ -22,7 +22,7 @@ fn frame(ctx: &Context, events: Vec<Event>, body: impl FnMut(&mut Ui)) -> FullOu
     output
 }
 
-fn click(output: FullOutput, label: &str) -> Vec<Event> {
+pub(crate) fn click(output: FullOutput, label: &str) -> Vec<Event> {
     let (target, _) = output.platform_output.accesskit_update.unwrap().nodes.into_iter()
         .find(|(_, node)| node.label() == Some(label) && node.supports_action(accesskit::Action::Click))
         .unwrap_or_else(|| panic!("missing clickable control: {label}"));
@@ -71,13 +71,9 @@ fn home_dpi_edit_activates_the_shown_stage_and_undo_restores_the_pointer() {
         let stage = (old.active_stage + 1) % old.stages.len();
         let mut config = DeviceConfig {
             pointer: Some(old.clone()),
-            pointer_fields: Some(rigsy_core::profile::PointerFields {
-                poll_rate: true,
-                ..Default::default()
-            }),
             ..Default::default()
         };
-        config.pointer.as_mut().unwrap().stages[stage].enabled = true;
+        config.pointer.as_mut().unwrap().stages[stage].enabled = false;
         let old = config.pointer.clone().unwrap();
         let mut status = demo_status();
         status.active_stage = Some(stage as u8);
@@ -95,6 +91,7 @@ fn home_dpi_edit_activates_the_shown_stage_and_undo_restores_the_pointer() {
         let undo = draw(vec![]);
         let changed = config.pointer.as_ref().unwrap();
         assert_eq!(changed.active_stage, stage, "{scope:?}");
+        assert!(changed.stages[stage].enabled);
         assert_ne!(changed.stages[stage].dpi, old.stages[stage].dpi);
         frame(&ctx, click(undo, "Undo"), |ui| {
             ScopedRows::new(&Profile::default(), &scope, &Scope::Everywhere, "mouse", None)
@@ -205,6 +202,112 @@ fn first_live_dpi_edit_undo_writes_the_reported_value() {
         draw(click(undo, "Undo"));
         assert_eq!(config.live_pointer.and_then(|prefs| prefs.dpi), Some(reported), "{scope:?}");
     }
+}
+
+#[test]
+fn first_polling_rate_edit_undo_writes_the_reported_value() {
+    let manager = Manager::start(Source::Demo);
+    manager.settle();
+    let devices = manager.devices();
+    let mut live = devices
+        .iter()
+        .find(|d| d.model.has_live_pointer())
+        .unwrap()
+        .status()
+        .live_pointer;
+    live.interval_ms = Some(2);
+    for scope in scopes() {
+        let ctx = context();
+        let mut config = DeviceConfig::default();
+        let mut edits = RowEdit::default();
+        let mut draw = |events| {
+            frame(&ctx, events, |ui| {
+                ScopedRows::new(
+                    &Profile::default(),
+                    &scope,
+                    &Scope::Everywhere,
+                    "mouse",
+                    None,
+                )
+                .show(ui, |ui| {
+                    QuickControls::show(ui, |rows| {
+                        crate::live_pointer::quick_rate(rows, &mut edits, &mut config, &live);
+                    })
+                });
+            })
+        };
+        let first = draw(vec![]);
+        draw(click(first, "Polling rate"));
+        let options = draw(vec![]);
+        draw(click(options, "250 Hz (4 ms)"));
+        let edited = draw(vec![]);
+        draw(click(edited, "Undo"));
+        assert_eq!(
+            config.live_pointer.unwrap().interval_ms,
+            Some(2),
+            "{scope:?}"
+        );
+    }
+}
+
+#[test]
+fn home_lighting_switch_enables_all_disabled_layers() {
+    let ctx = context();
+    let mut lights = default_lights();
+    lights.layers.push(lights.layers[0].clone());
+    for layer in &mut lights.layers {
+        layer.enabled = false;
+    }
+    let mut lights = Some(lights);
+    assert_eq!(light_label(&lights), "Off");
+    let first = frame(&ctx, vec![], |ui| toggle_lights(ui, &mut lights));
+    frame(&ctx, click(first, "Lighting"), |ui| {
+        toggle_lights(ui, &mut lights)
+    });
+    assert!(lights.unwrap().layers.iter().all(|layer| layer.enabled));
+}
+
+#[test]
+fn lighting_tab_can_turn_on_and_edit_while_off() {
+    use crate::lighting::{self, LightUi};
+    let layout = rigsy_core::layout::LayoutId::Origins.get();
+    let ctx = context();
+    let mut ui_state = LightUi::default();
+    let mut lighting = default_lights();
+    lighting.off = true;
+    let mut config = DeviceConfig {
+        lighting: Some(lighting),
+        ..Default::default()
+    };
+    let mut draw = |events| {
+        frame(&ctx, events, |ui| {
+            lighting::show(ui, &mut ui_state, &mut config, layout);
+        })
+    };
+    let first = draw(vec![]);
+    draw(click(first, "Turn on"));
+    assert!(!config.lighting.as_ref().unwrap().off);
+
+    config.lighting.as_mut().unwrap().off = true;
+    let mut draw = |events| {
+        frame(&ctx, events, |ui| {
+            lighting::show(ui, &mut ui_state, &mut config, layout);
+        })
+    };
+    let first = draw(vec![]);
+    draw(click(first, "Lighting effect"));
+    let choices = draw(vec![]);
+    draw(click(choices, "Paint"));
+    assert!(ui_state.painting(&config));
+    assert!(!config.lighting.as_ref().unwrap().off);
+
+    config.lighting.as_mut().unwrap().off = true;
+    ui_state.touch(
+        &mut config,
+        crate::stage::Touch::Hit(vec!["A".into()]),
+        false,
+    );
+    assert!(!config.lighting.unwrap().off);
 }
 
 #[test]

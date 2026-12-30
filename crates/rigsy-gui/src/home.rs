@@ -1,8 +1,12 @@
 use super::*;
 #[cfg(test)]
-mod tests;
-use crate::ui::{icons::Icon, parts::*};
+pub(crate) mod tests;
+use crate::{
+    lighting::{default_lights, lights_on, turn_on_lights},
+    ui::{icons::Icon, parts::*},
+};
 use rigsy_core::{
+    apps::Setting,
     engine,
     layout::Body,
     profile::Pointer,
@@ -148,7 +152,7 @@ fn quick_controls(
 fn quick_lights(rows: &mut QuickControls<'_>, edits: &mut RowEdit, config: &mut DeviceConfig) {
     rows.edit(
         edits,
-        Row::new("Lighting"),
+        Row::new("Lighting").for_setting(Setting::Lighting),
         &mut config.lighting,
         toggle_lights,
         light_label,
@@ -170,9 +174,9 @@ fn quick_lights(rows: &mut QuickControls<'_>, edits: &mut RowEdit, config: &mut 
         disabled_reason: config
             .lighting
             .as_ref()
-            .filter(|lights| lights.off || !lights.layers.iter().any(|layer| layer.enabled))
+            .filter(|lights| !lights_on(lights))
             .map(|_| "Turn on lighting first."),
-        ..Row::new("Brightness")
+        ..Row::new("Brightness").for_setting(Setting::Brightness)
     };
     rows.edit(edits, row, &mut config.lighting, edit, |value| {
         value.as_ref().map_or_else(
@@ -208,18 +212,11 @@ fn toggle_lights(ui: &mut Ui, value: &mut Option<Lighting>) {
     if !switch(ui, "Lighting", &mut on).changed() {
         return;
     }
-    if on && lights.layers.is_empty() {
-        lights.layers = default_lights().layers;
+    if on {
+        turn_on_lights(lights);
+    } else {
+        lights.off = true;
     }
-    lights.off = !on;
-}
-
-fn lights_on(lights: &Lighting) -> bool {
-    !lights.off && !lights.layers.is_empty()
-}
-
-fn default_lights() -> Lighting {
-    Lighting::single(Effect::preset("solid", &[Rgb(255, 180, 107)]).expect("solid preset"))
 }
 
 fn light_label(value: &Option<Lighting>) -> String {
@@ -237,26 +234,27 @@ fn stage_dpi(
     config: &mut DeviceConfig,
     st: &Status,
 ) {
-    let stage = config.pointer.as_ref()
-        .filter(|_| config.pointer_fields.is_none_or(|fields| fields.dpi))
-        .map(|p| p.active_stage)
-        .or_else(|| st.active_stage.map(usize::from))
+    let stage = st
+        .active_stage
+        .map(usize::from)
+        .or_else(|| config.pointer.as_ref().map(|p| p.active_stage))
         .unwrap_or(0);
     let before = config.pointer.clone();
     rows.with_id(stage, |rows| {
         rows.edit_with_undo(
             edits,
-            Row { setting: Some(rigsy_core::apps::Setting::Dpi), ..Row::new("DPI") },
+            Row::new("DPI").for_setting(Setting::Dpi),
             &mut config.pointer,
             |ui, pointer| {
                 if let Some(p) = pointer {
-                    if let Some(slot) = p.stages.get_mut(stage).filter(|slot| slot.enabled) {
+                    if let Some(slot) = p.stages.get_mut(stage) {
                         if let Some(dpi) = edit_stage_dpi(ui, slot.dpi) {
                             slot.dpi = dpi;
+                            slot.enabled = true;
                             p.active_stage = stage;
                         }
                     } else {
-                        ui.label("Stage is off");
+                        ui.label("Stage unavailable");
                     }
                 } else if button(ui, "Set DPI")
                     .on_hover_text("Set DPI in this profile")
@@ -328,8 +326,12 @@ fn live_dpi(
         .collect();
     let mut dpi = shown;
     rows.edit_with_undo(
-        edits, Row::new("DPI"), &mut dpi,
-        |ui, dpi| { drop_down(ui, "DPI", dpi, &options); },
+        edits,
+        Row::new("DPI").for_setting(Setting::LiveDpi),
+        &mut dpi,
+        |ui, dpi| {
+            drop_down(ui, "DPI", dpi, &options);
+        },
         |dpi| format!("{dpi} DPI"),
     );
     if dpi != shown {

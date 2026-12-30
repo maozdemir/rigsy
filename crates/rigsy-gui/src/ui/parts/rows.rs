@@ -73,8 +73,13 @@ impl<'a> Row<'a> {
             icon: None,
             description: None,
             disabled_reason: None,
-            setting: super::setting_for_row(title),
+            setting: None,
         }
+    }
+
+    pub fn for_setting(mut self, setting: rigsy_core::apps::Setting) -> Self {
+        self.setting = Some(setting);
+        self
     }
 }
 

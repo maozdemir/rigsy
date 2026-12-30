@@ -239,7 +239,7 @@ impl QuickControls<'_> {
                 // Profile history restores both the value and its inheritance.
                 next
             } else {
-                edits.track(ui, id, value.clone(), next, label)
+                edits.track(ui, id, row.setting, value.clone(), next, label)
             };
         });
     }

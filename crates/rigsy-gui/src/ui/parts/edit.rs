@@ -1,4 +1,5 @@
 use eframe::egui::{self, Id, Ui};
+use rigsy_core::apps::{Setting, SettingValue};
 use std::any::Any;
 
 use super::{labelled_control, setting_content, slider_step, switch, ChangedRow, Row, SliderValue};
@@ -8,6 +9,7 @@ use super::{labelled_control, setting_content, slider_step, switch, ChangedRow, 
 pub struct RowEdit {
     changed: ChangedRow,
     values: Option<Box<dyn Any + Send + Sync>>,
+    overrides: Option<Vec<(Setting, SettingValue)>>,
 }
 
 impl RowEdit {
@@ -15,6 +17,7 @@ impl RowEdit {
         &mut self,
         ui: &mut Ui,
         id: Id,
+        setting: Option<Setting>,
         old: T,
         next: T,
         label: impl FnOnce(&T) -> String,
@@ -26,6 +29,7 @@ impl RowEdit {
         if old != next {
             self.changed.record(id, label(&old), now);
             self.values = Some(Box::new((old, next.clone())));
+            self.overrides = setting.and_then(|_| super::scoped_overrides(ui));
         } else if let Some((before, _)) = self
             .values
             .as_ref()
@@ -33,7 +37,12 @@ impl RowEdit {
             .filter(|(_, after)| after == &next && self.changed.previous(id, now).is_some())
         {
             if self.changed.show(ui, id, now) {
-                return before.clone();
+                let before = before.clone();
+                self.values = None;
+                if let Some(previous) = self.overrides.take() {
+                    super::undo_scoped(ui, previous);
+                }
+                return before;
             }
         }
         next
@@ -54,7 +63,7 @@ impl RowEdit {
         let mut next = value.clone();
         setting_content(ui, row, |ui, row| {
             labelled_control(ui, row, |ui| control(ui, &mut next));
-            self.track(ui, id, value, next, label)
+            self.track(ui, id, row.setting, value, next, label)
         })
     }
 }
