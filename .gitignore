@@ -1,1 +1,3 @@
 /target
+# Left behind when a test is killed
+.tmp*/

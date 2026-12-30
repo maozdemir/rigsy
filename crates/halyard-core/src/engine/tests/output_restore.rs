@@ -552,3 +552,63 @@ fn turning_only_mic_cleanup_off_restores_the_microphone_and_keeps_the_engine() {
     worker.set(full(), now);
     assert!(called(&fake, Request::Input("Mic".into())));
 }
+
+fn surround_only() -> SoundPrefs {
+    SoundPrefs {
+        mic_cleanup: Some(MicCleanup::Off),
+        ..full()
+    }
+}
+
+#[test]
+fn cleanup_restores_the_microphone_used_just_before_it_was_turned_on() {
+    let (_dir, fake, _path) = fixture();
+    let mut worker = TestWorker::new(fake.clone());
+    let now = Instant::now();
+    worker.set(surround_only(), now);
+    set_mics(&fake, |mics| mics.defaults[0] = "new mic");
+    worker.set(full(), now);
+    set_mics(&fake, FakeDefaults::switch_to_virtual_mic);
+    worker.set(surround_only(), now);
+    assert_mics(
+        &fake,
+        &[(0, "new mic"), (1, ORIGINAL_MICS[1]), (2, ORIGINAL_MICS[2])],
+    );
+}
+
+#[test]
+fn cleanup_off_restores_the_microphone_after_the_headset_microphone_disappeared() {
+    let (_dir, fake, _path) = fixture();
+    let mut worker = TestWorker::new(fake.clone());
+    let now = Instant::now();
+    worker.set(full(), now);
+    set_mics(&fake, FakeDefaults::switch_to_virtual_mic);
+    fake.lock().unwrap().endpoints = Some(Endpoints {
+        input: None,
+        ..available_endpoints()
+    });
+    worker.tick(now + Duration::from_secs(2));
+    worker.set(surround_only(), now + Duration::from_secs(2));
+    assert_mics(
+        &fake,
+        &[(0, ORIGINAL_MICS[0]), (1, ORIGINAL_MICS[1]), (2, ORIGINAL_MICS[2])],
+    );
+}
+
+#[test]
+fn turning_cleanup_back_on_after_a_failed_restore_clears_the_warning() {
+    let (_dir, fake, _path) = fixture();
+    let mut worker = TestWorker::new(fake.clone());
+    let now = Instant::now();
+    worker.set(full(), now);
+    set_mics(&fake, |mics| {
+        mics.switch_to_virtual_mic();
+        mics.fail = true;
+    });
+    worker.set(surround_only(), now);
+    assert!(worker.status.output_warning.is_some());
+    fake.lock().unwrap().events.clear();
+    worker.set(full(), now);
+    assert!(worker.status.output_warning.is_none());
+    assert!(called(&fake, Request::Input("Mic".into())));
+}

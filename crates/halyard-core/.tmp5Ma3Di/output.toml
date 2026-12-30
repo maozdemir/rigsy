@@ -1,2 +1,0 @@
-ids = ["speakers", "monitor", "call speakers"]
-inputs = ["desk mic", "webcam mic", "call mic"]

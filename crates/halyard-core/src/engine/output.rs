@@ -113,6 +113,14 @@ pub(super) fn restore(path: &Path, audio: &mut dyn DefaultAudio) -> Restored {
     })
 }
 
+/// Saves the current microphones, except where Windows is already on a virtual one.
+pub(super) fn refresh_inputs(path: &Path, audio: &mut dyn DefaultAudio) -> Result<(), String> {
+    let real = std::array::from_fn(|role| {
+        matches!(virtual_default(audio, Direction::Capture, role), Ok(false))
+    });
+    remember(path, audio, [[false; ROLE_COUNT], real])
+}
+
 /// Puts only the microphones back, for when clean-up ends but the engine stays.
 pub(super) fn restore_inputs(path: &Path, audio: &mut dyn DefaultAudio) -> bool {
     let saved = read_saved(path);

@@ -42,6 +42,8 @@ pub(super) struct Worker<L> {
     restore_at: Option<Instant>,
     healthy_since: Option<Instant>,
     restarts: usize,
+    /// The engine was given the microphone and may have made its own the default.
+    mic_taken: bool,
 }
 
 impl<L: Launcher> Worker<L> {
@@ -71,6 +73,7 @@ impl<L: Launcher> Worker<L> {
             restore_at: None,
             healthy_since: None,
             restarts: 0,
+            mic_taken: false,
         };
         worker.recover_defaults();
         worker
@@ -319,6 +322,7 @@ impl<L: Launcher> Worker<L> {
         let mut mic_ready = false;
         if mic_requested {
             if let Some(name) = self.endpoints.input.clone() {
+                self.take_microphone();
                 mic_ready = self.setting(Request::Input(name), "microphone device")?;
             }
         }
@@ -329,7 +333,7 @@ impl<L: Launcher> Worker<L> {
             self.settings
                 .remove(&Request::MicLevel(String::new()).action());
         }
-        if !mic_requested && self.settings.contains_key(&Request::Input(String::new()).action()) {
+        if !mic_requested && self.mic_taken {
             self.release_microphone();
         }
         self.status.rejected_settings = self
@@ -342,6 +346,22 @@ impl<L: Launcher> Worker<L> {
         Ok(())
     }
 
+    /// Remembers the microphone in use now; it may have changed since the engine started.
+    fn take_microphone(&mut self) {
+        if self.status.output_warning == Some(MIC_WARNING) {
+            self.status.output_warning = None;
+        }
+        if std::mem::replace(&mut self.mic_taken, true) {
+            return;
+        }
+        if let (Some(path), Ok(audio)) =
+            (self.launcher.audio_journal(), self.launcher.default_audio())
+        {
+            // On failure the microphones saved at the start still apply.
+            let _ = output::refresh_inputs(&path, audio);
+        }
+    }
+
     /// The engine keeps its own microphone as the default after clean-up is turned off.
     fn release_microphone(&mut self) {
         let Some(path) = self.launcher.audio_journal() else {
@@ -352,10 +372,9 @@ impl<L: Launcher> Worker<L> {
             .default_audio()
             .is_ok_and(|audio| output::restore_inputs(&path, audio));
         self.status.output_warning = (!restored).then_some(MIC_WARNING);
-        if restored {
-            // Assign the microphone again if clean-up is turned back on.
-            self.settings.remove(&Request::Input(String::new()).action());
-        }
+        self.mic_taken = !restored;
+        // Assign the microphone again if clean-up is turned back on.
+        self.settings.remove(&Request::Input(String::new()).action());
     }
 
     fn stop(&mut self) -> bool {
@@ -386,6 +405,7 @@ impl<L: Launcher> Worker<L> {
         }
         let waiting_for_engine = self.recover_defaults().is_none();
         self.settings.clear();
+        self.mic_taken = false;
         self.status.rejected_settings.clear();
         self.status.mic_waiting = false;
         self.healthy_since = None;
