@@ -1,0 +1,298 @@
+//! One device and one outstanding request on a transport.
+
+use std::{
+    collections::HashMap,
+    thread,
+    time::{Duration, Instant},
+};
+use thiserror::Error;
+
+use crate::transport::{Transport, TransportError};
+
+use super::{
+    commands as c, Battery, DeviceError, Dpi, DpiList, Feature, FeatureIndex, Reply, ReportSize,
+    Request, RequestError, Version,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    /// The directly addressed USB endpoint used by the reference driver.
+    Cable,
+    /// Alternate wired index for interfaces that use the wired-device address.
+    CableIndexZero,
+    /// A peripheral slot on a raw receiver endpoint.
+    ReceiverSlot(u8),
+}
+
+impl Target {
+    fn index(self) -> Result<u8, Error> {
+        match self {
+            Self::Cable => Ok(0xff),
+            Self::CableIndexZero => Ok(0),
+            Self::ReceiverSlot(slot @ 1..=254) => Ok(slot),
+            Self::ReceiverSlot(_) => Err(Error::InvalidOptions),
+        }
+    }
+
+    fn is_receiver(self) -> bool {
+        matches!(self, Self::ReceiverSlot(_))
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Options {
+    pub report_size: ReportSize,
+    pub software_id: u8,
+    /// How long to wait for a reply to each send.
+    pub timeout: Duration,
+    /// Extra sends after a matching busy error. Silence never triggers a resend.
+    pub busy_retries: u8,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            report_size: ReportSize::Short,
+            software_id: 8,
+            timeout: Duration::from_millis(250),
+            busy_retries: 2,
+        }
+    }
+}
+
+#[derive(Debug, Error)]
+pub enum Error {
+    #[error("invalid HID++ slot, software ID or timeout")]
+    InvalidOptions,
+    #[error(transparent)]
+    Request(#[from] RequestError),
+    #[error(transparent)]
+    Transport(#[from] TransportError),
+    #[error(transparent)]
+    Device(#[from] DeviceError),
+    #[error("no matching HID++ reply before the timeout")]
+    Timeout,
+    #[error("receiver slot unavailable (the device may be asleep or absent)")]
+    ReceiverUnavailable,
+    #[error("HID++ feature {0:#06x} is unavailable")]
+    UnsupportedFeature(u16),
+    #[error("the HID++ device exposes no supported battery feature")]
+    UnsupportedBattery,
+    #[error("value is outside the device's advertised choices")]
+    UnsupportedValue,
+    #[error("invalid HID++ reply payload")]
+    InvalidReply,
+}
+
+impl From<c::InvalidPayload> for Error {
+    fn from(_: c::InvalidPayload) -> Self {
+        Self::InvalidReply
+    }
+}
+
+/// Borrow a non-blocking transport exclusively while using one HID++ device.
+/// Start a fresh session if a receiver slot changes hands.
+pub struct Session<'a> {
+    io: &'a mut dyn Transport,
+    target: Target,
+    index: u8,
+    options: Options,
+    features: HashMap<u16, Option<FeatureIndex>>,
+    ping_cookie: u8,
+}
+
+impl<'a> Session<'a> {
+    pub fn new(io: &'a mut dyn Transport, target: Target, options: Options) -> Result<Self, Error> {
+        if options.timeout.is_zero() || !(1..=15).contains(&options.software_id) {
+            return Err(Error::InvalidOptions);
+        }
+        Ok(Self {
+            io,
+            target,
+            index: target.index()?,
+            options,
+            features: HashMap::new(),
+            ping_cookie: 0,
+        })
+    }
+
+    pub fn version(&mut self) -> Result<Version, Error> {
+        self.ping_cookie = self.ping_cookie.wrapping_add(1);
+        let cookie = self.ping_cookie;
+        match self.execute(0, c::PING, &[0, 0, cookie], |data| {
+            data.get(2) == Some(&cookie)
+        }) {
+            Ok(data) => Ok(c::version(&data, cookie)?),
+            Err(Error::Device(DeviceError::Register(1))) => Ok(Version { major: 1, minor: 0 }),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Root lookup caches both present and absent feature IDs for this device.
+    pub fn feature_index(&mut self, id: u16) -> Result<Option<FeatureIndex>, Error> {
+        if let Some(&entry) = self.features.get(&id) {
+            return Ok(entry);
+        }
+        let data = self.execute(0, c::LOOKUP, &id.to_be_bytes(), |_| true)?;
+        let feature = c::lookup(&data)?;
+        let entry = (feature.index != 0 || id == c::ROOT).then_some(feature);
+        self.features.insert(id, entry);
+        Ok(entry)
+    }
+
+    pub fn features(&mut self) -> Result<Vec<Feature>, Error> {
+        let count = c::first(&self.call(c::FEATURE_COUNT, &[])?)?;
+        (0..=count)
+            .map(|index| Ok(c::feature(index, &self.call(c::FEATURE_AT, &[index])?)?))
+            .collect()
+    }
+
+    pub fn name(&mut self) -> Result<String, Error> {
+        let len = usize::from(c::first(&self.call(c::NAME_LENGTH, &[])?)?);
+        let mut name = Vec::with_capacity(len);
+        while name.len() < len {
+            let data = self.call(c::NAME_CHUNK, &[name.len() as u8])?;
+            name.extend_from_slice(c::name_chunk(&data, len - name.len())?);
+        }
+        String::from_utf8(name).map_err(|_| Error::InvalidReply)
+    }
+
+    pub fn battery(&mut self) -> Result<Battery, Error> {
+        for command in c::BATTERY_READS {
+            if let Some(feature) = self.feature_index(command.feature)? {
+                let data = self.execute(feature.index, command, &[], |_| true)?;
+                return Ok(c::battery(command.feature, &data)?);
+            }
+        }
+        Err(Error::UnsupportedBattery)
+    }
+
+    pub fn sensor_count(&mut self) -> Result<u8, Error> {
+        Ok(c::first(&self.call(c::SENSOR_COUNT, &[])?)?)
+    }
+
+    pub fn dpi_list(&mut self, sensor: u8) -> Result<DpiList, Error> {
+        Ok(c::dpi_list(sensor, &self.call(c::DPI_LIST, &[sensor])?)?)
+    }
+
+    pub fn dpi(&mut self, sensor: u8) -> Result<Dpi, Error> {
+        Ok(c::dpi(sensor, &self.call(c::GET_DPI, &[sensor])?)?)
+    }
+
+    /// Set the live sensor DPI after checking the advertised choices.
+    pub fn set_dpi(&mut self, sensor: u8, dpi: u16) -> Result<(), Error> {
+        if !self.dpi_list(sensor)?.supports(dpi) {
+            return Err(Error::UnsupportedValue);
+        }
+        let [high, low] = dpi.to_be_bytes();
+        let feature = self.require_feature(c::ADJUSTABLE_DPI)?;
+        let data = self.execute(feature.index, c::SET_DPI, &[sensor, high, low], |_| true)?;
+        Ok(c::set_dpi_reply(&data, sensor, dpi, feature.version)?)
+    }
+
+    /// Bit zero represents 1 ms, bit one 2 ms, up to bit seven for 8 ms.
+    pub fn report_rate_mask(&mut self) -> Result<u8, Error> {
+        Ok(c::first(&self.call(c::RATE_LIST, &[])?)?)
+    }
+
+    /// Return the current report interval in milliseconds.
+    pub fn report_rate(&mut self) -> Result<u8, Error> {
+        Ok(c::first(&self.call(c::GET_RATE, &[])?)?)
+    }
+
+    /// Set the live report interval in milliseconds if the device advertises it.
+    pub fn set_report_rate(&mut self, ms: u8) -> Result<(), Error> {
+        if !(1..=8).contains(&ms) || self.report_rate_mask()? & (1 << (ms - 1)) == 0 {
+            return Err(Error::UnsupportedValue);
+        }
+        self.call(c::SET_RATE, &[ms])?;
+        Ok(())
+    }
+
+    fn require_feature(&mut self, id: u16) -> Result<FeatureIndex, Error> {
+        self.feature_index(id)?.ok_or(Error::UnsupportedFeature(id))
+    }
+
+    fn call(&mut self, command: c::Command, parameters: &[u8]) -> Result<Vec<u8>, Error> {
+        let feature = self.require_feature(command.feature)?;
+        self.execute(feature.index, command, parameters, |_| true)
+    }
+
+    fn execute(
+        &mut self,
+        index: u8,
+        command: c::Command,
+        parameters: &[u8],
+        accepts: impl Fn(&[u8]) -> bool,
+    ) -> Result<Vec<u8>, Error> {
+        let request = Request::new(
+            self.index,
+            index,
+            command.function,
+            self.options.software_id,
+        )?;
+        let result = self.exchange(request, parameters, accepts);
+        if matches!(
+            result,
+            Err(Error::ReceiverUnavailable
+                | Error::Timeout
+                | Error::Transport(_)
+                | Error::Device(DeviceError::Feature(6)))
+        ) {
+            self.features.clear();
+        }
+        result
+    }
+
+    fn exchange(
+        &mut self,
+        request: Request,
+        parameters: &[u8],
+        accepts: impl Fn(&[u8]) -> bool,
+    ) -> Result<Vec<u8>, Error> {
+        let report = request.encode(self.options.report_size, parameters)?;
+        let mut retries = self.options.busy_retries;
+        loop {
+            self.io.send(&report)?;
+            match self.wait_for_reply(request, &accepts) {
+                Err(Error::Device(DeviceError::Feature(8) | DeviceError::Register(7)))
+                    if retries > 0 =>
+                {
+                    retries -= 1;
+                    thread::sleep(Duration::from_millis(5));
+                }
+                result => return result,
+            }
+        }
+    }
+
+    fn wait_for_reply(
+        &mut self,
+        request: Request,
+        accepts: &impl Fn(&[u8]) -> bool,
+    ) -> Result<Vec<u8>, Error> {
+        let start = Instant::now();
+        while start.elapsed() < self.options.timeout {
+            if let Some(bytes) = self.io.poll()? {
+                match request.reply(&bytes) {
+                    Some(Reply::Data(data)) if accepts(data) => return Ok(data.to_vec()),
+                    Some(Reply::Error(DeviceError::Register(4 | 8)))
+                        if self.target.is_receiver() =>
+                    {
+                        return Err(Error::ReceiverUnavailable);
+                    }
+                    Some(Reply::Error(error)) => return Err(error.into()),
+                    _ => {}
+                }
+            } else {
+                let remaining = self.options.timeout.saturating_sub(start.elapsed());
+                thread::sleep(remaining.min(Duration::from_millis(1)));
+            }
+        }
+        Err(if self.target.is_receiver() {
+            Error::ReceiverUnavailable
+        } else {
+            Error::Timeout
+        })
+    }
+}

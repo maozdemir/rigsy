@@ -5,6 +5,7 @@
 
 pub mod dart;
 pub mod headset;
+pub mod hidpp;
 pub mod lighting;
 pub mod universal;
 pub mod quadcast;
