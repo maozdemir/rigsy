@@ -597,7 +597,6 @@ impl App {
                         } else {
                             audio::show(ui, &mut config, d, &st);
                         }
-                        audio::equalizer(ui, &mut config, d, &st.link);
                         sound::show(ui, &mut config, d, &self.sound.status());
                     }
                 }
@@ -848,8 +847,6 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
-        self.manager.begin_shutdown();
-        self.sound.begin_shutdown();
         self.commit();
     }
 }

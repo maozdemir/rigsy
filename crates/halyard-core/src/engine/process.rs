@@ -136,13 +136,13 @@ impl Drop for Attributes {
     }
 }
 
-pub(super) struct OwnedChild {
+struct OwnedChild {
     process: Handle,
-    pub(super) pid: u32,
+    pid: u32,
     job: Option<Handle>,
 }
 
-pub(super) fn start(exe: &Path, args: &str, env: Option<&[u16]>) -> WinResult<OwnedChild> {
+fn start(exe: &Path, args: &str, env: Option<&[u16]>) -> WinResult<OwnedChild> {
     let exe_w: Vec<_> = exe.as_os_str().encode_wide().chain([0]).collect();
     let cwd: Vec<_> = exe
         .parent()
@@ -216,7 +216,7 @@ fn finish_reaps_a_running_owned_child() {
     assert!(child.exited().unwrap());
 }
 
-pub(super) fn environment(app_data: &Path) -> Vec<u16> {
+fn environment(app_data: &Path) -> Vec<u16> {
     let mut vars: Vec<_> = env::vars_os()
         .filter(|(k, _)| !k.eq_ignore_ascii_case("APP_DATA_ROOT"))
         .collect();
@@ -279,30 +279,25 @@ impl Child for OwnedChild {
     }
 
     fn exited(&mut self) -> Result<bool, String> {
-        self.has_exited().map_err(|e| format!("Can't check the sound engine process. {e}"))
-    }
-
-    fn finish(&mut self, shutdown: &AtomicBool) {
-        self.close(
-            || if check_shutdown(shutdown).is_err() { 500 } else { 2000 },
-            || if check_shutdown(shutdown).is_err() { 1500 } else { 2000 },
-        );
-    }
-}
-
-impl OwnedChild {
-    pub(super) fn has_exited(&self) -> io::Result<bool> {
         match unsafe { WaitForSingleObject(self.process.0, 0) } {
             WAIT_OBJECT_0 => Ok(true),
             WAIT_TIMEOUT => Ok(false),
-            _ => Err(io::Error::last_os_error()),
+            _ => Err(format!(
+                "Can't check the sound engine process. {}",
+                io::Error::last_os_error()
+            )),
         }
     }
 
-    pub(super) fn close(&mut self, grace_ms: impl Fn() -> u64, reap_ms: impl Fn() -> u32) {
+    fn finish(&mut self, shutdown: &AtomicBool) {
         let started = Instant::now();
         loop {
-            let remaining = Duration::from_millis(grace_ms()).saturating_sub(started.elapsed());
+            let grace = if check_shutdown(shutdown).is_err() {
+                500
+            } else {
+                2000
+            };
+            let remaining = Duration::from_millis(grace).saturating_sub(started.elapsed());
             if remaining.is_zero()
                 || unsafe {
                     WaitForSingleObject(self.process.0, remaining.as_millis().clamp(1, 50) as u32)
@@ -314,13 +309,17 @@ impl OwnedChild {
         // Closing the private job ends any processes still in it. Reap the child
         // before another start can mistake its process or listeners for a foreign engine.
         self.job = None;
-        unsafe { WaitForSingleObject(self.process.0, reap_ms()) };
+        let reap_ms = if check_shutdown(shutdown).is_err() {
+            1500
+        } else {
+            2000
+        };
+        unsafe { WaitForSingleObject(self.process.0, reap_ms) };
     }
 }
 
 fn another_engine(ours: Option<u32>) -> Result<bool, String> {
-    if process_exists(ours, |name| name.eq_ignore_ascii_case(find::EXE))
-        .map_err(|e| format!("Can't check for a running sound engine. {e}"))? {
+    if engine_exists(ours).map_err(|e| format!("Can't check for a running sound engine. {e}"))? {
         return Ok(true);
     }
     Ok(listeners()?
@@ -328,7 +327,7 @@ fn another_engine(ours: Option<u32>) -> Result<bool, String> {
         .any(|l| Some(l.pid) != ours && REQ.contains(&l.port)))
 }
 
-pub(super) fn process_exists(ours: Option<u32>, matches: impl Fn(&str) -> bool) -> WinResult<bool> {
+fn engine_exists(ours: Option<u32>) -> WinResult<bool> {
     let snapshot = Handle(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)? });
     let mut entry = PROCESSENTRY32W {
         dwSize: size_of::<PROCESSENTRY32W>() as u32,
@@ -342,7 +341,7 @@ pub(super) fn process_exists(ours: Option<u32>, matches: impl Fn(&str) -> bool) 
             .position(|&c| c == 0)
             .unwrap_or(entry.szExeFile.len());
         if Some(entry.th32ProcessID) != ours
-            && matches(&String::from_utf16_lossy(&entry.szExeFile[..len]))
+            && String::from_utf16_lossy(&entry.szExeFile[..len]).eq_ignore_ascii_case(find::EXE)
         {
             return Ok(true);
         }
@@ -355,14 +354,13 @@ pub(super) fn process_exists(ours: Option<u32>, matches: impl Fn(&str) -> bool) 
     }
 }
 
-pub(super) struct Listener {
-    pub(super) port: u16,
-    pub(super) pid: u32,
+struct Listener {
+    port: u16,
+    pid: u32,
     ipv4: bool,
-    pub(super) ipv4_loopback: bool,
 }
 
-pub(super) fn listeners() -> Result<Vec<Listener>, String> {
+fn listeners() -> Result<Vec<Listener>, String> {
     let mut out = Vec::new();
     // AF_INET and AF_INET6 use the same count header and different row widths.
     for (family, width, port) in [(2, 6, 2), (23, 14, 5)] {
@@ -391,15 +389,13 @@ pub(super) fn listeners() -> Result<Vec<Listener>, String> {
                             port: u16::from_be(row[port] as u16),
                             pid: row[width - 1],
                             ipv4: family == 2,
-                            ipv4_loopback: family == 2
-                                && (row[1] == 0 || row[1].to_ne_bytes() == [127, 0, 0, 1]),
                         }),
                 );
                 break;
             }
             if code != ERROR_INSUFFICIENT_BUFFER.0 || attempt == 3 {
                 return Err(format!(
-                    "Can't check local service ports. {}",
+                    "Can't check sound engine ports. {}",
                     io::Error::from_raw_os_error(code as i32)
                 ));
             }

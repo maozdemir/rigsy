@@ -99,9 +99,9 @@ pub enum Reply {
     Other(u8),
 }
 
-pub(super) type Offset = WIPOffset<TableFinishedWIPOffset>;
+type Offset = WIPOffset<TableFinishedWIPOffset>;
 
-pub(super) fn table(b: &mut FlatBufferBuilder<'_>, fields: impl FnOnce(&mut FlatBufferBuilder<'_>)) -> Offset {
+fn table(b: &mut FlatBufferBuilder<'_>, fields: impl FnOnce(&mut FlatBufferBuilder<'_>)) -> Offset {
     let start = b.start_table();
     fields(b);
     b.end_table(start)
@@ -170,7 +170,7 @@ pub fn encode(message: &Message) -> Vec<u8> {
 pub struct Invalid;
 
 pub fn decode(bytes: &[u8]) -> Result<Message, Invalid> {
-    let root = Table::root(bytes)?;
+    let root = Table::at(bytes, offset(bytes, 0).ok_or(Invalid)?).ok_or(Invalid)?;
     let content = root.child(1)?;
     let action = content.byte(0)?;
     let tag = content.byte(1)?;
@@ -263,7 +263,7 @@ fn decode_request(action: u8, tag: u8, outer: Table<'_>) -> Result<Request, Inva
 // The reader checks both the enclosing table's extent and the buffer extent.
 // Vtables may be shared and can sit on either side of their table.
 #[derive(Clone, Copy)]
-pub(super) struct Table<'a> {
+struct Table<'a> {
     bytes: &'a [u8],
     object: usize,
     size: usize,
@@ -281,10 +281,6 @@ fn offset(bytes: &[u8], at: usize) -> Option<usize> {
 }
 
 impl<'a> Table<'a> {
-    pub(super) fn root(bytes: &'a [u8]) -> Result<Self, Invalid> {
-        Self::at(bytes, offset(bytes, 0).ok_or(Invalid)?).ok_or(Invalid)
-    }
-
     fn at(bytes: &'a [u8], object: usize) -> Option<Self> {
         let delta = i32::from_le_bytes(array(bytes, object)?);
         let vstart = if delta >= 0 {
@@ -311,7 +307,7 @@ impl<'a> Table<'a> {
         })
     }
 
-    pub(super) fn field(&self, index: usize, len: usize) -> Result<Option<usize>, Invalid> {
+    fn field(&self, index: usize, len: usize) -> Result<Option<usize>, Invalid> {
         let pos = 4 + index * 2;
         let rel = array::<2>(self.vtable, pos).map_or(0, u16::from_le_bytes) as usize;
         if rel == 0 {
@@ -323,18 +319,18 @@ impl<'a> Table<'a> {
         Ok(Some(self.object + rel))
     }
 
-    pub(super) fn scalar<const N: usize>(&self, index: usize) -> Result<[u8; N], Invalid> {
+    fn scalar<const N: usize>(&self, index: usize) -> Result<[u8; N], Invalid> {
         match self.field(index, N)? {
             Some(at) => array(self.bytes, at).ok_or(Invalid),
             None => Ok([0; N]),
         }
     }
 
-    pub(super) fn byte(&self, index: usize) -> Result<u8, Invalid> {
+    fn byte(&self, index: usize) -> Result<u8, Invalid> {
         Ok(self.scalar::<1>(index)?[0])
     }
 
-    pub(super) fn float(&self, index: usize) -> Result<f32, Invalid> {
+    fn float(&self, index: usize) -> Result<f32, Invalid> {
         Ok(f32::from_le_bytes(self.scalar(index)?))
     }
 
@@ -344,11 +340,11 @@ impl<'a> Table<'a> {
             .transpose()
     }
 
-    pub(super) fn child(&self, index: usize) -> Result<Self, Invalid> {
+    fn child(&self, index: usize) -> Result<Self, Invalid> {
         Self::at(self.bytes, self.indirect(index)?.ok_or(Invalid)?).ok_or(Invalid)
     }
 
-    pub(super) fn text(&self, index: usize) -> Result<Option<&'a str>, Invalid> {
+    fn text(&self, index: usize) -> Result<Option<&'a str>, Invalid> {
         let Some(at) = self.indirect(index)? else {
             return Ok(None);
         };
@@ -364,24 +360,12 @@ impl<'a> Table<'a> {
     }
 
     fn vector(&self, index: usize, count: usize, size: usize) -> Result<&'a [u8], Invalid> {
-        let bytes = self.vector_bytes(index, size)?.ok_or(Invalid)?;
-        (bytes.len() == count.checked_mul(size).ok_or(Invalid)?).then_some(bytes).ok_or(Invalid)
-    }
-
-    pub(super) fn vector_bytes(&self, index: usize, size: usize) -> Result<Option<&'a [u8]>, Invalid> {
-        let Some(at) = self.indirect(index)? else { return Ok(None) };
-        let count = u32::from_le_bytes(array(self.bytes, at).ok_or(Invalid)?) as usize;
-        let start = at.checked_add(4).ok_or(Invalid)?;
-        let end = start.checked_add(count.checked_mul(size).ok_or(Invalid)?).ok_or(Invalid)?;
-        Ok(Some(self.bytes.get(start..end).ok_or(Invalid)?))
-    }
-
-    #[cfg(test)]
-    pub(super) fn tables(&self, index: usize) -> Result<Vec<Self>, Invalid> {
-        let at = self.indirect(index)?.ok_or(Invalid)? + 4;
-        let count = self.vector_bytes(index, 4)?.ok_or(Invalid)?.len() / 4;
-        (0..count).map(|i| {
-            Self::at(self.bytes, offset(self.bytes, at + i * 4).ok_or(Invalid)?).ok_or(Invalid)
-        }).collect()
+        let at = self.indirect(index)?.ok_or(Invalid)?;
+        if u32::from_le_bytes(array(self.bytes, at).ok_or(Invalid)?) as usize != count {
+            return Err(Invalid);
+        }
+        self.bytes
+            .get(at + 4..at.checked_add(4 + count * size).ok_or(Invalid)?)
+            .ok_or(Invalid)
     }
 }

@@ -1,4 +1,4 @@
-//! The ZMTP sockets used by the local NGENUITY services.
+//! The two ZMTP sockets used by the local audio engine.
 
 use std::{
     io::{self, Read, Write},
@@ -73,7 +73,7 @@ impl Connection {
         let mut major = [0];
         self.read(&mut major, until)?;
         if major != [3] {
-            return Err(invalid("Expected ZMTP 3."));
+            return Err(invalid("The sound engine needs ZMTP 3."));
         }
         let mut greeting = [0; 53];
         greeting[0] = 1;
@@ -81,7 +81,7 @@ impl Connection {
         self.write(&greeting, until)?;
         self.read(&mut greeting, until)?;
         if &greeting[1..21] != b"NULL\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0" {
-            return Err(invalid("The peer did not offer ZMTP NULL."));
+            return Err(invalid("The sound engine did not offer ZMTP NULL."));
         }
         self.minor = greeting[0];
         let mut ready = b"\x05READY\x0bSocket-Type\0\0\0\x03".to_vec();
@@ -99,7 +99,7 @@ impl Connection {
             return Err(peer_error(body));
         }
         if name != b"READY" || !self.compatible(body)? {
-            return Err(invalid("The ZMTP peer socket type did not match."));
+            return Err(invalid("The sound engine socket type did not match."));
         }
         Ok(())
     }
@@ -134,16 +134,6 @@ impl Connection {
         timeout: Duration,
         check: &mut dyn FnMut() -> io::Result<()>,
     ) -> io::Result<Vec<u8>> {
-        self.request_tracked(bytes, timeout, check, || {})
-    }
-
-    pub(super) fn request_tracked(
-        &mut self,
-        bytes: &[u8],
-        timeout: Duration,
-        check: &mut dyn FnMut() -> io::Result<()>,
-        start: impl FnOnce(),
-    ) -> io::Result<Vec<u8>> {
         if !self.usable || !matches!(self.socket, Socket::Req) {
             return Err(io::Error::new(
                 io::ErrorKind::NotConnected,
@@ -154,7 +144,7 @@ impl Connection {
         until.remaining()?;
         self.usable = false;
         self.send(MORE, &[], until)?;
-        self.send_tracked(0, bytes, until, start)?;
+        self.send(0, bytes, until)?;
         let (flags, delimiter) = self.data(until)?;
         if flags != MORE || !delimiter.is_empty() {
             return Err(invalid("Invalid sound engine reply envelope."));
@@ -285,25 +275,15 @@ impl Connection {
     }
 
     fn send(&mut self, flags: u8, bytes: &[u8], until: &mut Deadline<'_>) -> io::Result<()> {
-        self.send_tracked(flags, bytes, until, || {})
-    }
-
-    fn send_tracked(
-        &mut self,
-        flags: u8,
-        bytes: &[u8],
-        until: &mut Deadline<'_>,
-        start: impl FnOnce(),
-    ) -> io::Result<()> {
         if bytes.len() > LIMIT {
             return Err(invalid("ZMTP frame exceeds 1 MiB."));
         }
         if let Ok(len) = u8::try_from(bytes.len()) {
-            self.write_tracked(&[flags, len], until, start)?;
+            self.write(&[flags, len], until)?;
         } else {
             let mut header = [flags | LONG; 9];
             header[1..].copy_from_slice(&(bytes.len() as u64).to_be_bytes());
-            self.write_tracked(&header, until, start)?;
+            self.write(&header, until)?;
         }
         self.write(bytes, until)
     }
@@ -332,22 +312,9 @@ impl Connection {
         Ok(())
     }
 
-    fn write(&mut self, buf: &[u8], until: &mut Deadline<'_>) -> io::Result<()> {
-        self.write_tracked(buf, until, || {})
-    }
-
-    fn write_tracked(
-        &mut self,
-        mut buf: &[u8],
-        until: &mut Deadline<'_>,
-        start: impl FnOnce(),
-    ) -> io::Result<()> {
-        let mut start = Some(start);
+    fn write(&mut self, mut buf: &[u8], until: &mut Deadline<'_>) -> io::Result<()> {
         while !buf.is_empty() {
             self.stream.set_write_timeout(Some(until.remaining()?))?;
-            if let Some(start) = start.take() {
-                start();
-            }
             match self.stream.write(buf) {
                 Ok(0) => return Err(io::Error::from(io::ErrorKind::WriteZero)),
                 Ok(n) => buf = &buf[n..],
@@ -385,7 +352,7 @@ impl<'a> Deadline<'a> {
             .filter(|d| !d.is_zero())
             // Wake before the deadline to check shutdown and the owned process.
             .map(|d| d.min(Duration::from_millis(50)))
-            .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "Timed out waiting for the ZMTP peer."))
+            .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "Sound engine timed out."))
     }
 }
 

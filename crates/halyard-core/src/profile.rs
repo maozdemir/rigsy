@@ -55,8 +55,6 @@ impl Default for Pointer {
 #[serde(default)]
 pub struct HeadsetPrefs {
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub equalizer: Option<[f32; 10]>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub sidetone: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sidetone_volume: Option<u8>,
@@ -245,9 +243,6 @@ impl Profile {
             return Err("A profile needs a name with at least one letter or digit.".into());
         }
         for (id, d) in &self.devices {
-            if let Some(gains) = d.headset.as_ref().and_then(|h| h.equalizer) {
-                crate::headset_eq::validate(gains).map_err(|e| format!("{id}: {e}"))?;
-            }
             if let Some(sound) = &d.sound {
                 sound.validate().map_err(|e| format!("{id}: {e}"))?;
             }

@@ -17,29 +17,21 @@ use windows::{
 pub const EXE: &str = "ngenuity3-srv-audio-engine.exe";
 
 pub fn engine() -> Option<PathBuf> {
-    service(&format!("AudioEngineService/{EXE}"), &|| false)
-}
-
-pub(super) fn service(relative: &str, cancelled: &dyn Fn() -> bool) -> Option<PathBuf> {
     [KEY_WOW64_64KEY, KEY_WOW64_32KEY]
         .into_iter()
-        .find_map(|view| installed(view, relative, cancelled))
-        .or_else(|| {
-            if cancelled() {
-                return None;
-            }
-            from_dir(&PathBuf::from(env::var_os("ProgramFiles")?).join("NGENUITY"), relative)
-        })
+        .find_map(installed)
+        .or_else(|| from_dir(&PathBuf::from(env::var_os("ProgramFiles")?).join("NGENUITY")))
 }
 
-fn from_dir(dir: &Path, relative: &str) -> Option<PathBuf> {
+fn from_dir(dir: &Path) -> Option<PathBuf> {
     if !dir.is_absolute() {
         return None;
     }
     let path = dir
         .join("Assets")
         .join("Services")
-        .join(relative);
+        .join("AudioEngineService")
+        .join(EXE);
     path.is_file().then_some(path)
 }
 
@@ -52,10 +44,7 @@ impl Drop for Key {
     }
 }
 
-fn installed(view: REG_SAM_FLAGS, relative: &str, cancelled: &dyn Fn() -> bool) -> Option<PathBuf> {
-    if cancelled() {
-        return None;
-    }
+fn installed(view: REG_SAM_FLAGS) -> Option<PathBuf> {
     let mut key = HKEY::default();
     let path = w!("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall");
     // The output handle is valid only after a successful open.
@@ -67,9 +56,6 @@ fn installed(view: REG_SAM_FLAGS, relative: &str, cancelled: &dyn Fn() -> bool) 
     let key = Key(key);
     let mut name = [0u16; 256];
     for index in 0.. {
-        if cancelled() {
-            return None;
-        }
         let mut len = name.len() as u32;
         // Windows limits key names to 255 UTF-16 units.
         if unsafe {
@@ -91,7 +77,7 @@ fn installed(view: REG_SAM_FLAGS, relative: &str, cancelled: &dyn Fn() -> bool) 
         let sub = PCWSTR(name.as_ptr());
         if value(&key, sub, w!("DisplayName")).as_deref() == Some("NGENUITY") {
             if let Some(path) =
-                value(&key, sub, w!("InstallLocation")).and_then(|dir| from_dir(Path::new(&dir), relative))
+                value(&key, sub, w!("InstallLocation")).and_then(|dir| from_dir(Path::new(&dir)))
             {
                 return Some(path);
             }
@@ -130,16 +116,15 @@ mod tests {
     #[test]
     fn needs_the_installed_program_itself() {
         let dir = tempfile::tempdir().unwrap();
-        let relative = "AudioEngineService/engine.exe";
-        assert_eq!(from_dir(dir.path(), relative), None);
+        assert_eq!(from_dir(dir.path()), None);
         let services = dir.path().join("Assets/Services/AudioEngineService");
         fs::create_dir_all(&services).unwrap();
-        assert_eq!(from_dir(dir.path(), relative), None);
-        let exe = services.join("engine.exe");
+        assert_eq!(from_dir(dir.path()), None);
+        let exe = services.join(EXE);
         fs::write(&exe, "").unwrap();
-        assert!(from_dir(dir.path(), relative).is_some_and(|found| found.is_file()));
+        assert!(from_dir(dir.path()).is_some_and(|found| found.is_file()));
         fs::remove_file(&exe).unwrap();
-        assert_eq!(from_dir(dir.path(), relative), None);
-        assert_eq!(from_dir(Path::new("NGENUITY"), relative), None);
+        assert_eq!(from_dir(dir.path()), None);
+        assert_eq!(from_dir(Path::new("NGENUITY")), None);
     }
 }

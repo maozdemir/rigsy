@@ -8,13 +8,13 @@ use super::wire::{decode, encode, Message, Reply};
 use super::zmtp::{Connection, Socket};
 use super::*;
 
-pub(super) fn read(stream: &mut TcpStream, size: usize) -> Vec<u8> {
+fn read(stream: &mut TcpStream, size: usize) -> Vec<u8> {
     let mut bytes = vec![0; size];
     stream.read_exact(&mut bytes).unwrap();
     bytes
 }
 
-pub(super) fn peer(serve: impl FnOnce(TcpStream) + Send + 'static) -> (std::net::SocketAddr, JoinHandle<()>) {
+fn peer(serve: impl FnOnce(TcpStream) + Send + 'static) -> (std::net::SocketAddr, JoinHandle<()>) {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let addr = listener.local_addr().unwrap();
     assert!(addr.port() >= 32768);
@@ -34,7 +34,7 @@ pub(super) fn peer(serve: impl FnOnce(TcpStream) + Send + 'static) -> (std::net:
     )
 }
 
-pub(super) fn handshake(stream: &mut TcpStream, remote: &[u8; 3], local: &[u8; 3], minor: u8) {
+fn handshake(stream: &mut TcpStream, remote: &[u8; 3], local: &[u8; 3], minor: u8) {
     let signature = [255, 0, 0, 0, 0, 0, 0, 0, 1, 127];
     assert_eq!(read(stream, 10), signature);
     stream.write_all(&signature).unwrap();

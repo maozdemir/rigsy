@@ -11,7 +11,6 @@ pub mod catalog;
 pub mod color;
 pub mod effects;
 pub mod engine;
-pub mod headset_eq;
 pub mod keys;
 pub mod layout;
 pub mod manager;
