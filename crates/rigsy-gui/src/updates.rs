@@ -101,6 +101,11 @@ impl Updates {
         None
     }
 
+    #[cfg(windows)]
+    pub fn available_release(&self) -> Option<&Release> {
+        self.release.as_ref()
+    }
+
     fn start_check(&mut self) {
         self.checking = true;
         if self.checks.request.send(Request::Manual).is_err() {

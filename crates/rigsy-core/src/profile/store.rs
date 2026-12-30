@@ -106,13 +106,24 @@ impl Store {
     }
 
     pub fn settings(&self) -> Settings {
-        fs::read_to_string(self.dir.join("settings.toml"))
-            .ok()
-            .and_then(|s| toml::from_str(&s).ok())
-            .unwrap_or_default()
+        self.load_settings().unwrap_or_default()
+    }
+
+    /// Defaults are valid for a missing file. Existing settings must be readable.
+    pub fn load_settings(&self) -> Result<Settings, StoreError> {
+        let path = self.dir.join("settings.toml");
+        let text = match path.symlink_metadata() {
+            Ok(_) => fs::read_to_string(&path),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Settings::default()),
+            Err(e) => Err(e),
+        }
+        .map_err(|source| StoreError::Io { path: path.clone(), source })?;
+        toml::from_str(&text)
+            .map_err(|e| StoreError::Refused(format!("{}: {}", path.display(), e.message())))
     }
 
     pub fn save_settings(&self, s: &Settings) -> Result<(), StoreError> {
+        self.load_settings()?;
         write(&self.dir.join("settings.toml"), s)
     }
 }

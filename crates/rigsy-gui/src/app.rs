@@ -3,11 +3,30 @@ use super::*;
 impl App {
     pub(super) fn new(
         demo: bool, dir: PathBuf, install_on_exit: Arc<Mutex<Option<Verified>>>, ctx: &egui::Context,
+        #[cfg(windows)] mut desktop: Option<windows::Desktop>,
     ) -> Self {
         let store = Store::open(dir);
-        let mut settings = store.settings();
+        let (mut settings, settings_problem) = match store.load_settings() {
+            Ok(settings) => (settings, None),
+            Err(e) => (Settings::default(), Some(format!("Can't read settings. {e}"))),
+        };
         let (mut list, bad) = store.load_all();
         let mut problems: Vec<_> = bad.iter().map(|e| format!("Can't read profile. {e}")).collect();
+        #[cfg(windows)]
+        if let Some(desktop) = &mut desktop {
+            if settings_problem.is_some() {
+                desktop.show();
+            } else {
+                let before = settings.clone();
+                if let Err(e) = desktop.load_startup(&mut settings) {
+                    problems.push(format!("Could not set up launch at startup. {e}"));
+                } else if settings != before {
+                    if let Err(e) = store.save_settings(&settings) {
+                        problems.push(format!("Settings not saved. {e}"));
+                    }
+                }
+            }
+        }
         if list.is_empty() {
             let mut p = Profile::new("Default");
             if demo {
@@ -32,8 +51,7 @@ impl App {
         let sound = rigsy_core::engine::Engine::start(demo);
         sound.apply(&list[current]);
         let pictures = pictures::Pictures::new(demo);
-        let profiles_ui =
-            ProfilesUi::new(demo, settings.check_updates, pictures.unavailable_reason(), ctx);
+        let profiles_ui = ProfilesUi::new(demo, settings.check_updates, ctx);
         App {
             manager,
             sound,
@@ -41,6 +59,7 @@ impl App {
             store,
             chosen: settings.active.clone(),
             settings,
+            settings_problem,
             saved: list[current].clone(),
             list,
             current,
@@ -55,11 +74,26 @@ impl App {
             light: LightUi::default(),
             macro_ui: MacroUi::default(),
             profiles_ui,
+            #[cfg(windows)]
+            desktop,
+            #[cfg(windows)]
+            profile_file: None,
+            stopping: false,
             install_on_exit,
             running: Running::start(),
             save_wait: None,
             lit: None,
         }
+    }
+
+    pub(super) fn shutdown(&mut self) {
+        if self.stopping {
+            return;
+        }
+        self.stopping = true;
+        self.profiles_ui.updates = None;
+        self.commit();
+        self.sound.stop();
     }
 
     pub(super) fn say(&mut self, text: impl Into<String>, bad: bool) {
@@ -133,6 +167,9 @@ impl App {
     }
 
     pub(super) fn keep_settings(&mut self) {
+        if self.settings_problem.is_some() {
+            return;
+        }
         if let Err(e) = self.store.save_settings(&self.settings) {
             self.say(format!("Settings not saved. {e}"), true);
         }
@@ -160,6 +197,14 @@ impl App {
         match a {
             Action::Use(i) => self.choose(i),
             Action::Say(text, bad) => self.say(text, bad),
+            Action::FileDialog(dialog) => {
+                #[cfg(windows)]
+                { self.profile_file = Some(dialog); }
+                #[cfg(not(windows))]
+                if let Some(path) = dialog.choose() {
+                    self.handle(dialog.finish(&path, &self.list));
+                }
+            }
             Action::Add(p) => {
                 self.commit();
                 match self.store.create(&p) {

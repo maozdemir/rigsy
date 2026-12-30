@@ -1,12 +1,45 @@
 use super::*;
 
 impl eframe::App for App {
+    fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        if self.stopping || ctx.input(|i| i.viewport().close_requested()) {
+            return;
+        }
+        #[cfg(windows)]
+        if let Some(desktop) = &mut self.desktop {
+            if desktop.poll(self.settings.on_close, ctx) {
+                return;
+            }
+        }
+        let hidden = self.in_tray();
+        let background = hidden || ctx.input(|i| i.viewport().visible() == Some(false));
+        // The mouse page says when G HUB runs too; nobody sees that in the tray.
+        let logitech = || self.manager.devices().iter().any(|d| !d.simulated && d.model.has_logitech_battery());
+        let shown = !background && (matches!(self.view, View::Profiles) || logitech());
+        self.running.watch(self.settings.follow_apps || shown);
+        self.follow();
+        if self.changed_at.is_some_and(|t| t.elapsed() > Duration::from_millis(600))
+            && (background || !ctx.input(|i| i.pointer.any_down()))
+        {
+            self.commit();
+        }
+        self.poll_updates(ctx);
+        if background {
+            // On Windows eframe drives App::logic directly for an invisible,
+            // iconic HWND. The UI and renderer can stay asleep.
+            ctx.request_repaint_after(Duration::from_millis(500));
+        }
+    }
+
     fn raw_input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
         self.macro_ui.capture(input);
     }
 
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if self.stopping || self.in_tray() || ctx.input(|i| i.viewport().close_requested()) {
+            return;
+        }
         // Ctrl+Shift+Z has to be tried first: Ctrl+Z also matches it.
         let redo = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Z);
         let undo = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Z);
@@ -21,13 +54,6 @@ impl eframe::App for App {
             self.notice = None;
         }
         let devices = self.manager.devices();
-        self.running.wanted.store(
-            self.settings.follow_apps || matches!(self.view, View::Profiles)
-                || devices.iter().any(|d| !d.simulated && d.model.has_logitech_battery()),
-            Ordering::Relaxed,
-        );
-        self.follow();
-
         let shown = self.device.as_ref().and_then(|id| devices.iter().find(|d| d.id == *id)).cloned();
         let shown = shown.or_else(|| {
             let first = devices.first().cloned()?;
@@ -47,12 +73,17 @@ impl eframe::App for App {
             .frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::symmetric(22, 9)))
             .show(ui, |ui| {
                 self.top_bar(ui);
+                if let Some(problem) = &self.settings_problem {
+                    ui.colored_label(WARN, problem);
+                }
                 if let Some(updates) = &mut self.profiles_ui.updates {
                     updates.banner(ui);
                 }
                 if let Some(warning) = self.sound.status().output_warning {
                     ui.colored_label(WARN, warning);
                 }
+                #[cfg(windows)]
+                self.startup_notice(ui);
             });
         // The bar can switch or undo; everything after this is an edit.
         let before = match self.view {
@@ -64,6 +95,7 @@ impl eframe::App for App {
             View::Profiles => {
                 egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                     egui::Frame::new().inner_margin(22).show(ui, |ui| {
+                        self.general(ui);
                         let running = self.running.names.lock().unwrap().clone();
                         act = profiles::show(
                             ui, &mut self.profiles_ui, &mut self.list, self.current, &mut self.settings,
@@ -87,29 +119,11 @@ impl eframe::App for App {
                 }
             }
         }
-        if self.changed_at.is_some_and(|t| t.elapsed() > Duration::from_millis(600))
-            && !ctx.input(|i| i.pointer.any_down())
-        {
-            self.commit();
-        }
         if let Some(a) = act {
             self.handle(a);
         }
-        if !ctx.input(|i| i.viewport().close_requested()) {
-            let verified = self.profiles_ui.updates.as_mut().and_then(updates::Updates::poll);
-            if let Some(verified) = verified {
-                let profile_saved = if self.list[self.current] == self.saved {
-                    self.store.save(&self.saved).is_ok()
-                } else {
-                    self.commit();
-                    self.list[self.current] == self.saved
-                };
-                let saved = profile_saved && self.store.save_settings(&self.settings).is_ok();
-                if let Some(updates) = &mut self.profiles_ui.updates {
-                    updates.queue_install(verified, saved, &mut self.install_on_exit.lock().unwrap(), &ctx);
-                }
-            }
-        }
+        #[cfg(windows)]
+        self.close_question(&ctx);
 
         // Lights animate at the hardware's frame rate; otherwise just keep
         // battery levels and hot-plugging fresh.
@@ -121,13 +135,53 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
-        self.profiles_ui.updates = None;
-        self.sound.request_stop();
-        self.commit();
+        self.shutdown();
     }
 }
 
 impl App {
+    fn in_tray(&self) -> bool {
+        #[cfg(windows)]
+        return self.desktop.as_ref().is_some_and(windows::Desktop::hidden);
+        #[cfg(not(windows))]
+        false
+    }
+
+    fn poll_updates(&mut self, ctx: &egui::Context) {
+        let verified = self.profiles_ui.updates.as_mut().and_then(updates::Updates::poll);
+        #[cfg(windows)]
+        if let Some(desktop) = &mut self.desktop {
+            desktop.update_tooltip(self.profiles_ui.updates.as_ref().and_then(updates::Updates::available_release));
+        }
+        if let Some(verified) = verified {
+            let profile_saved = if self.list[self.current] == self.saved {
+                self.store.save(&self.saved).is_ok()
+            } else {
+                self.commit();
+                self.list[self.current] == self.saved
+            };
+            let saved = profile_saved
+                && self.settings_problem.is_none()
+                && self.store.save_settings(&self.settings).is_ok();
+            if let Some(updates) = &mut self.profiles_ui.updates {
+                updates.queue_install(verified, saved, &mut self.install_on_exit.lock().unwrap(), ctx);
+            }
+        }
+    }
+
+    fn general(&mut self, ui: &mut Ui) {
+        ui.heading("General");
+        #[cfg(windows)]
+        self.windows_settings(ui);
+        if let Some(updates) = &mut self.profiles_ui.updates {
+            updates.settings(ui, &mut self.settings.check_updates);
+        }
+        pictures::show_toggle(ui, &mut self.settings, self.pictures.unavailable_reason());
+        ui.add_space(12.0);
+        ui.separator();
+        ui.add_space(12.0);
+    }
+
     /// Reacts to whatever this frame's widgets changed. `before` holds the
     /// profiles that were on screen.
     fn notice_edits(&mut self, before: &[Profile]) {

@@ -1,5 +1,6 @@
 use eframe::egui::{self, Ui};
 use rigsy_core::profile::{read_profile, write, Profile, Settings, Store};
+use std::path::{Path, PathBuf};
 
 use crate::{
     theme::*,
@@ -13,14 +14,11 @@ pub struct ProfilesUi {
     rename: Option<(usize, String)>,
     confirm_delete: Option<usize>,
     new_app: String,
-    picture_reason: Option<&'static str>,
 }
 
 impl ProfilesUi {
-    pub fn new(
-        demo: bool, check_updates: bool, picture_reason: Option<&'static str>, ctx: &egui::Context,
-    ) -> Self {
-        Self { updates: Updates::new(demo, check_updates, ctx), picture_reason, ..Self::default() }
+    pub fn new(demo: bool, check_updates: bool, ctx: &egui::Context) -> Self {
+        Self { updates: Updates::new(demo, check_updates, ctx), ..Self::default() }
     }
 }
 
@@ -30,6 +28,46 @@ pub enum Action {
     Add(Profile),
     Rename(usize, String),
     Say(String, bool),
+    FileDialog(FileDialog),
+}
+
+pub enum FileDialog {
+    Import,
+    Export(Profile),
+}
+
+impl FileDialog {
+    pub fn choose(&self) -> Option<PathBuf> {
+        let dialog = rfd::FileDialog::new().add_filter("Rigsy profile", &["toml"]);
+        match self {
+            Self::Import => dialog.pick_file(),
+            Self::Export(profile) => dialog.set_file_name(format!("{}.toml", profile.name)).save_file(),
+        }
+    }
+
+    pub fn finish(self, path: &Path, list: &[Profile]) -> Action {
+        match self {
+            Self::Import => match read_profile(path) {
+                Ok(mut profile) => {
+                    profile.name = unique_name(list, &profile.name);
+                    Action::Add(profile)
+                }
+                Err(e) => Action::Say(e.to_string(), true),
+            },
+            Self::Export(profile) => match write(path, &profile) {
+                Ok(()) => Action::Say(format!("Exported to {}.", path.display()), false),
+                Err(e) => Action::Say(e.to_string(), true),
+            },
+        }
+    }
+}
+
+fn unique_name(list: &[Profile], base: &str) -> String {
+    let taken = |name: &str| list.iter().any(|p| p.name.eq_ignore_ascii_case(name));
+    if !taken(base) {
+        return base.to_owned();
+    }
+    (2..).map(|n| format!("{base} {n}")).find(|n| !taken(n)).expect("unbounded range")
 }
 
 pub fn show(
@@ -42,42 +80,23 @@ pub fn show(
     store: &Store,
 ) -> Option<Action> {
     let mut act = None;
-    let unique = |base: &str| {
-        let taken = |n: &str| list.iter().any(|p| p.name.eq_ignore_ascii_case(n));
-        if !taken(base) {
-            return base.to_string();
-        }
-        (2..).map(|n| format!("{base} {n}")).find(|n| !taken(n)).expect("unbounded range")
-    };
     ui.heading("Profiles");
     ui.label(soft("A profile holds the settings for all your devices."));
     ui.add_space(6.0);
     ui.horizontal(|ui| {
         if primary(ui, "New profile").clicked() {
-            act = Some(Action::Add(Profile::new(unique("New profile"))));
+            act = Some(Action::Add(Profile::new(unique_name(list, "New profile"))));
         }
         if ui.button("Import…").clicked() {
-            if let Some(path) = rfd::FileDialog::new().add_filter("Rigsy profile", &["toml"]).pick_file() {
-                act = Some(match read_profile(&path) {
-                    Ok(mut p) => {
-                        p.name = unique(&p.name);
-                        Action::Add(p)
-                    }
-                    Err(e) => Action::Say(e.to_string(), true),
-                });
-            }
+            act = Some(Action::FileDialog(FileDialog::Import));
         }
         ui.add_space(10.0);
         toggle(ui, &mut settings.follow_apps, "Switch when a listed app is running");
     });
-    if let Some(updates) = &mut s.updates {
-        updates.settings(ui, &mut settings.check_updates);
-    }
-    crate::pictures::show_toggle(ui, settings, s.picture_reason);
     ui.add_space(10.0);
 
     let copies: Vec<(String, Profile)> =
-        list.iter().map(|p| (unique(&format!("{} copy", p.name)), p.clone())).collect();
+        list.iter().map(|p| (unique_name(list, &format!("{} copy", p.name)), p.clone())).collect();
     let count = list.len();
     for (i, p) in list.iter_mut().enumerate() {
         let on = i == current;
@@ -127,16 +146,7 @@ pub fn show(
                                 s.confirm_delete = Some(i);
                             }
                             if ui.button("Export…").clicked() {
-                                let file = rfd::FileDialog::new()
-                                    .add_filter("Rigsy profile", &["toml"])
-                                    .set_file_name(format!("{}.toml", p.name))
-                                    .save_file();
-                                if let Some(path) = file {
-                                    act = Some(match write(&path, p) {
-                                        Ok(()) => Action::Say(format!("Exported to {}.", path.display()), false),
-                                        Err(e) => Action::Say(e.to_string(), true),
-                                    });
-                                }
+                                act = Some(Action::FileDialog(FileDialog::Export(p.clone())));
                             }
                             if ui.button("Duplicate").clicked() {
                                 let (name, mut copy) = copies[i].clone();

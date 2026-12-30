@@ -218,6 +218,14 @@ impl Engine {
             let _ = self.desired.send(SoundPrefs::neutral());
         }
     }
+
+    /// Stops the worker and waits for it to restore Windows sound.
+    pub fn stop(&mut self) {
+        self.request_stop();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
 }
 
 impl Status {
@@ -234,10 +242,7 @@ impl Status {
 
 impl Drop for Engine {
     fn drop(&mut self) {
-        self.request_stop();
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
+        self.stop();
     }
 }
 

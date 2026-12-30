@@ -339,35 +339,8 @@ impl Profile {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Settings {
-    pub active: String,
-    /// Follow running apps listed in profiles.
-    #[serde(default)]
-    pub follow_apps: bool,
-    #[serde(default = "updates_on")]
-    pub check_updates: bool,
-    #[serde(default)]
-    pub device_pictures: bool,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub picture_colours: BTreeMap<String, PictureColour>,
-}
-
-fn updates_on() -> bool {
-    true
-}
-
-impl Default for Settings {
-    fn default() -> Self {
-        Self {
-            active: "Default".into(),
-            follow_apps: false,
-            check_updates: updates_on(),
-            device_pictures: false,
-            picture_colours: BTreeMap::new(),
-        }
-    }
-}
+mod settings;
+pub use settings::{OnClose, Settings};
 
 /// File name for a profile: lower case, runs of anything else become a dash.
 fn slug(name: &str) -> String {
