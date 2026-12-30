@@ -242,7 +242,7 @@ impl Transport for Sim {
                 Protocol::Dart => self.dart(&r.bytes[1..]),
                 Protocol::CloudAlpha => self.alpha(r.bytes[2], r.bytes[3]),
                 Protocol::CloudIIIS | Protocol::Stinger3 => self.cloud3s(&r.bytes),
-                Protocol::CloudIII => self.cloud3(&r.bytes),
+                Protocol::CloudIII | Protocol::CloudIII0fcc => self.cloud3(&r.bytes),
                 Protocol::Universal(device) => self.universal(device, &r.bytes),
                 Protocol::QuadCast2S => self.quadcast(&r.bytes),
                 _ => {}

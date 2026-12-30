@@ -25,6 +25,7 @@ fn stinger_only_uses_its_own_commands() {
         assert!(set(p, Setting::MicMuted(true)).is_empty());
         assert!(set(p, Setting::SidetoneVolume(8)).is_empty());
         assert!(set(p, Setting::VoicePrompts(true)).is_empty());
+        assert_eq!(decode(p, &[12, 2, 3, 1, 0, 2, 0xff]), [Reading::Linked(false)]);
         assert_eq!(decode(p, &[12, 2, 3, 1, 0, 4, 1]), [Reading::MicMuted(true)]);
         assert_eq!(decode(p, &[13, 0, 0, 0, 9, 0]), [Reading::MicAttached(false)]);
     }
@@ -104,11 +105,10 @@ fn universal_auto_off_accepts_only_the_confirmed_values() {
 
 #[test]
 fn new_audio_builders_only_produce_allowed_reports() {
-    for pid in [0x0fcc, 0x01c6, 0x0dc5, 0x03c6, 0x03cc, 0x089d, 0x08be,
+    for pid in [0x05b7, 0x0c9d, 0x0fcc, 0x01c6, 0x0dc5, 0x03c6, 0x03cc, 0x089d, 0x08be,
                 0x0ac1, 0x0cc1, 0x0fbf, 0x02c8, 0x09c0, 0x0d84, 0x0fb4] {
         let model = by_usb(VID_HP, pid).unwrap();
         let p = model.protocol;
-        assert!(!model.tested);
         assert!(!model.has_lights());
         assert!(lighting::frame(p, model.layout(), &[]).is_empty());
         let mut reports = ask_all(p);
@@ -127,10 +127,13 @@ fn new_audio_builders_only_produce_allowed_reports() {
         }
         for report in reports {
             // The Cloud III Wireless keeps the size already in use for it.
-            assert_eq!(report.bytes.len(), if p == Protocol::CloudIII { 62 } else { 64 });
+            assert_eq!(report.bytes.len(), if matches!(pid, 0x05b7 | 0x0c9d | 0x0fcc) { 62 } else { 64 });
             let b = report.bytes.as_slice();
             assert!(match (p, b) {
-                (Protocol::CloudIII, [0x66, 1 | 2 | 3 | 5 | 0x82 | 0x84..=0x86 | 0x88..=0x8a | 0x8f, ..]) => true,
+                (_, [0x66, 1 | 2 | 3 | 0x82 | 0x84..=0x86 | 0x89 | 0x8a | 0x8f, ..]) => {
+                    matches!(pid, 0x05b7 | 0x0c9d | 0x0fcc)
+                }
+                (_, [0x66, 5 | 0x88, ..]) => matches!(pid, 0x05b7 | 0x0c9d),
                 (Protocol::Stinger3, [0x0c, 2, 3, 1, 0, 2 | 4 | 6 | 0x16 | 0x4b | 0x4d, ..]) => true,
                 (Protocol::Stinger3, [0x0c, 2, 3, 0, 0, 0x0d | 0x4a, ..]) => true,
                 (Protocol::CloudIIIWired, [0x20, 4 | 6 | 0x86, ..]) => report.kind == ReportKind::Feature,
@@ -142,6 +145,36 @@ fn new_audio_builders_only_produce_allowed_reports() {
             }, "Unexpected {p:?} report: {b:02X?}");
         }
     }
-    assert_eq!(MODELS.iter().filter(|m| m.tested).map(|m| m.slug).collect::<Vec<_>>(),
-        ["cloud-iii-s-wireless"]);
+}
+
+#[test]
+fn only_older_cloud_iii_wireless_supports_sidetone_level() {
+    for pid in [0x05b7, 0x0c9d, 0x0fcc] {
+        let p = protocol(pid);
+        let has_level = pid != 0x0fcc;
+        assert_eq!(rigsy_core::protocol::headset::abilities(p).sidetone_volume, has_level);
+        assert_eq!(!set(p, Setting::SidetoneVolume(8)).is_empty(), has_level);
+        assert_eq!(ask_all(p).iter().any(|r| r.bytes.starts_with(&[0x66, 0x88])), has_level);
+    }
+}
+
+#[test]
+fn only_new_audio_hardware_has_the_warning() {
+    let new_pids = [0x0fcc, 0x03cc, 0x089d, 0x01c6, 0x0dc5, 0x03c6, 0x08be, 0x0ac1,
+        0x0cc1, 0x0fbf, 0x02c8, 0x09c0, 0x0d84, 0x0fb4];
+    for m in MODELS {
+        for &(vid, pid) in m.usb_ids {
+            assert_eq!(m.hardware_untested(), vid == VID_HP && new_pids.contains(&pid), "{pid:04x}");
+        }
+    }
+}
+
+#[test]
+fn new_cloud_iii_wireless_has_a_separate_profile_key() {
+    let new = by_usb(VID_HP, 0x0fcc).unwrap();
+    assert_eq!(new.name, "Cloud III Wireless");
+    assert_ne!(new.slug, "cloud-iii-wireless");
+    for pid in [0x05b7, 0x0c9d] {
+        assert_eq!(by_usb(VID_HP, pid).unwrap().slug, "cloud-iii-wireless");
+    }
 }

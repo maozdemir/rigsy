@@ -53,6 +53,8 @@ pub enum Link {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Status {
     pub link: Link,
+    /// A wireless Universal dongle starts asleep until it reports its link.
+    pub awaiting_link: bool,
     pub battery: Option<u8>,
     pub shell_colour: Option<ShellColour>,
     pub charging: Option<bool>,
@@ -97,6 +99,7 @@ pub struct BatteryDetails {
 impl Status {
     fn new(link: Link) -> Self {
         Status {
+            awaiting_link: link == Link::Asleep,
             link,
             battery: None,
             shell_colour: None,
@@ -284,7 +287,11 @@ impl Manager {
             let s = d.status();
             let wireless = d.model.is_headset() && d.model.protocol != Protocol::CloudIIIWired
                 || d.model.slug.contains("wireless");
-            s.link != Link::Ready || !wireless || s.battery.is_some()
+            match s.link {
+                Link::Asleep => !s.awaiting_link,
+                Link::Ready => !wireless || s.battery.is_some(),
+                Link::Blocked(_) | Link::Failed(_) => true,
+            }
         };
         while Instant::now() < until && !self.devices().iter().all(quiet) {
             thread::sleep(Duration::from_millis(20));

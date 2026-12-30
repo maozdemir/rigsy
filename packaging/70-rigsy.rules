@@ -60,6 +60,8 @@ KERNEL=="hidraw*", ATTRS{idVendor}=="03f0", ATTRS{idProduct}=="089d", TAG+="uacc
 # Cloud III Wireless
 KERNEL=="hidraw*", ATTRS{idVendor}=="03f0", ATTRS{idProduct}=="05b7", TAG+="uaccess"
 KERNEL=="hidraw*", ATTRS{idVendor}=="03f0", ATTRS{idProduct}=="0c9d", TAG+="uaccess"
+
+# Cloud III Wireless
 KERNEL=="hidraw*", ATTRS{idVendor}=="03f0", ATTRS{idProduct}=="0fcc", TAG+="uaccess"
 
 # Cloud III S Wireless

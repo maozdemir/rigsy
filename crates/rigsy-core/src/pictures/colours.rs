@@ -39,7 +39,7 @@ pub fn for_model(slug: &str) -> Option<PictureSet> {
     use PictureColour::*;
     let (folder, prefix, colours): (_, _, &'static [_]) = match slug {
         "cloud-iii-s-wireless" => ("Headsets/Cloud3SWireless", "", &[Black, Red, White]),
-        "cloud-iii-wireless" => ("Headsets/Cloud3Wireless", "", &[Black, Red]),
+        "cloud-iii-wireless" | "cloud-iii-wireless-0fcc" => ("Headsets/Cloud3Wireless", "", &[Black, Red]),
         "cloud-iii" => ("Headsets/Cloud3", "", &[Black, Blue, Grey, Pink, Red, White]),
         "cloud-stinger-3-wireless" | "cloud-stinger-3-wireless-xbox" | "cloud-stinger-3-wireless-ps" =>
             ("Headsets/CloudStinger3Wireless", "", &[Black, BlackWhite, White]),

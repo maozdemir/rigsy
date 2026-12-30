@@ -22,6 +22,7 @@ pub fn frame(protocol: Protocol, layout: &Layout, frame: &[Rgb]) -> Vec<Report> 
         Protocol::CloudIIIWired
         | Protocol::CloudII
         | Protocol::CloudIII
+        | Protocol::CloudIII0fcc
         | Protocol::CloudIIIS
         | Protocol::Stinger3
         | Protocol::Universal(_)

@@ -94,8 +94,8 @@ pub struct Abilities {
 pub fn abilities(p: Protocol) -> Abilities {
     match p {
         Protocol::CloudII => Abilities { sidetone: true, auto_off: true, ..Default::default() },
-        Protocol::CloudIII => Abilities {
-            mute: true, sidetone: true, sidetone_volume: true, auto_off: true, ..Default::default()
+        Protocol::CloudIII | Protocol::CloudIII0fcc => Abilities {
+            mute: true, sidetone: true, sidetone_volume: p == Protocol::CloudIII, auto_off: true, ..Default::default()
         },
         Protocol::CloudIIIWired => Abilities { sidetone: true, ..Default::default() },
         Protocol::QuadCast2S => Abilities { mute: true, ..Default::default() },
@@ -164,9 +164,9 @@ pub fn set(p: Protocol, s: Setting) -> Vec<Report> {
         (Protocol::CloudIIIWired, Setting::Sidetone(on)) => wired(0x86, on as u8),
         (Protocol::CloudII, Setting::Sidetone(on)) => cloud2(25, on as u8),
         (Protocol::CloudII, Setting::AutoOff(min)) => cloud2(24, min),
-        (Protocol::CloudIII, Setting::Sidetone(on)) => cloud3(1, on as u8),
-        (Protocol::CloudIII, Setting::AutoOff(min)) => cloud3(2, min),
-        (Protocol::CloudIII, Setting::MicMuted(on)) => cloud3(3, on as u8),
+        (Protocol::CloudIII | Protocol::CloudIII0fcc, Setting::Sidetone(on)) => cloud3(1, on as u8),
+        (Protocol::CloudIII | Protocol::CloudIII0fcc, Setting::AutoOff(min)) => cloud3(2, min),
+        (Protocol::CloudIII | Protocol::CloudIII0fcc, Setting::MicMuted(on)) => cloud3(3, on as u8),
         (Protocol::CloudIII, Setting::SidetoneVolume(v)) => cloud3(5, v),
         (Protocol::CloudIIIS, Setting::MicMuted(on)) => cloud3s(false, 0x01, &[on as u8]),
         (Protocol::CloudIIIS, Setting::VoicePrompts(on)) => cloud3s(false, 0x0b, &[on as u8]),
@@ -195,7 +195,7 @@ pub fn set(p: Protocol, s: Setting) -> Vec<Report> {
 pub fn ask_colour(p: Protocol) -> Vec<Report> {
     match p {
         Protocol::CloudIIIS | Protocol::Stinger3 => cloud3s(true, 0x4d, &[]),
-        Protocol::CloudIII => cloud3(0x8f, 0),
+        Protocol::CloudIII | Protocol::CloudIII0fcc => cloud3(0x8f, 0),
         Protocol::CloudIIIWired => wired(0x04, 0),
         Protocol::Universal(_) => vec![universal::ask_status()],
         _ => Vec::new(),
@@ -209,9 +209,11 @@ pub fn ask_all(p: Protocol) -> Vec<Report> {
         Protocol::Universal(device) => universal::questions(device),
         Protocol::QuadCast2S => quadcast::questions(),
         Protocol::CloudII => [1u8, 2, 3, 26].iter().flat_map(|c| cloud2(*c, 0)).collect(),
-        Protocol::CloudIII => {
-            [0x82u8, 0x89, 0x8a, 0x86, 0x84, 0x88, 0x85].iter().flat_map(|c| cloud3(*c, 0)).collect()
-        }
+        Protocol::CloudIII | Protocol::CloudIII0fcc => [0x82, 0x89, 0x8a, 0x86, 0x84, 0x88, 0x85]
+            .into_iter()
+            .filter(|&cmd| cmd != 0x88 || p == Protocol::CloudIII)
+            .flat_map(|cmd| cloud3(cmd, 0))
+            .collect(),
         Protocol::CloudIIIS => {
             [0x02u8, 0x06, 0x48, 0x04, 0x16, 0x4b, 0x14].iter().flat_map(|c| cloud3s(true, *c, &[])).collect()
         }
@@ -255,7 +257,7 @@ pub fn decode(p: Protocol, m: &[u8]) -> Vec<Reading> {
             _ => vec![],
         },
         (Protocol::CloudII, [0x0a, _, dsp, ..]) => vec![Surround(dsp & 2 != 0)],
-        (Protocol::CloudIII, [0x66, cmd, v, rest @ ..]) => match cmd {
+        (Protocol::CloudIII | Protocol::CloudIII0fcc, [0x66, cmd, v, rest @ ..]) => match cmd {
             134 | 10 => vec![MicMuted(on(*v))],
             130 | 11 => vec![Linked(on(*v))],
             138 | 12 => vec![Charging(on(*v))],
@@ -266,13 +268,14 @@ pub fn decode(p: Protocol, m: &[u8]) -> Vec<Reading> {
             },
             133 => vec![AutoOff(*v)],
             132 => vec![Sidetone(on(*v))],
-            136 => vec![SidetoneVolume(*v)],
-            0x8f => vec![Colour(if matches!(v, 0 | 2) { *v } else { 255 })],
+            136 if p == Protocol::CloudIII => vec![SidetoneVolume(*v)],
+            0x8f if *v != 0xff => vec![Colour(if matches!(v, 0 | 2) { *v } else { 255 })],
             _ => vec![],
         },
-        // An answer to a question; FF means the headset is not reachable.
+        // An unreachable headset still answers the link question through its dongle.
+        (Protocol::CloudIIIS | Protocol::Stinger3, [0x0c, 2, 3, _, _, 0x02, v, ..]) => vec![Linked(*v == 2)],
+        // FF in the other answers means there is no reading.
         (Protocol::CloudIIIS | Protocol::Stinger3, [0x0c, 2, 3, _, _, cmd, v, rest @ ..]) if *v != 0xff => match cmd {
-            0x02 => vec![Linked(*v == 2)],
             0x04 => vec![MicMuted(on(*v))],
             0x06 => vec![Battery((*v).min(100))],
             0x14 if p == Protocol::CloudIIIS => vec![VoicePrompts(on(*v))],

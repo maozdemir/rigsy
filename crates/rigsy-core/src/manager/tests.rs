@@ -147,6 +147,87 @@ fn equaliser_is_sent_by_band_and_again_after_waking() {
     d.stop();
 }
 
+#[derive(Default, Clone)]
+struct ScriptedAudio {
+    inputs: Arc<Mutex<std::collections::VecDeque<Vec<u8>>>>,
+    reports: Arc<Mutex<Vec<Report>>>,
+}
+
+impl ScriptedAudio {
+    fn reply(&self, bytes: &[u8]) {
+        self.inputs.lock().unwrap().push_back(bytes.to_vec());
+    }
+}
+
+impl Transport for ScriptedAudio {
+    fn send(&mut self, report: &Report) -> Result<(), TransportError> {
+        self.reports.lock().unwrap().push(report.clone());
+        Ok(())
+    }
+
+    fn poll(&mut self) -> Result<Option<Vec<u8>>, TransportError> {
+        Ok(self.inputs.lock().unwrap().pop_front())
+    }
+}
+
+#[test]
+fn cloud_iii_wireless_reapplies_sidetone_after_waking() {
+    assert_sidetone_restored(0x0fcc, &[0x66, 0x82, 0], &[0x66, 0x82, 1], &[0x66, 1, 1]);
+}
+
+#[test]
+fn stinger_3_reapplies_sidetone_after_waking() {
+    assert_sidetone_restored(0x01c6, &[0x0d, 0, 0, 0, 12, 0], &[0x0d, 0, 0, 0, 12, 1],
+        &[0x0c, 2, 3, 0, 0, 0x0d, 1]);
+}
+
+fn assert_sidetone_restored(pid: u16, off: &[u8], on: &[u8], write: &[u8]) {
+    let model = catalog::by_usb(catalog::VID_HP, pid).unwrap();
+    let io = ScriptedAudio::default();
+    let d = Device::spawn(model.slug.into(), model, "sim:h".into(), Ok(Box::new(io.clone())));
+    let mut p = Profile::new("P");
+    let prefs = HeadsetPrefs { sidetone: Some(true), ..Default::default() };
+    p.devices.insert(d.id.clone(), DeviceConfig { headset: Some(prefs), ..Default::default() });
+    configure(&d, &p);
+    let writes = || io.reports.lock().unwrap().iter().filter(|r| r.bytes.starts_with(write)).count();
+    wait("initial sidetone write", || writes() == 1);
+    io.reply(off);
+    wait("asleep", || d.status().link == Link::Asleep);
+    io.reply(on);
+    wait("sidetone after waking", || writes() == 2);
+    d.stop();
+}
+
+#[test]
+fn settle_waits_for_first_universal_link_answer() {
+    let shared = Arc::new(Shared::default());
+    let (stop, _) = mpsc::channel();
+    let m = Manager { shared, stop, scanner: None };
+    let radios = ["cloud-alpha-2-wireless", "cloud-flight-2"].map(|slug| {
+        let model = catalog::by_slug(slug).unwrap();
+        let io = ScriptedAudio::default();
+        add(&m.shared, model, format!("sim:{slug}"), Ok(Box::new(io.clone())));
+        io
+    });
+    m.shared.scanned.store(true, Ordering::Release);
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            thread::sleep(Duration::from_millis(250));
+            radios[0].reply(&[0x53, 1, 1]);
+            radios[0].reply(&[0x51, 2, 82, 0, 20, 0, 0x60, 0x0f, 0, 0, 10]);
+            thread::sleep(Duration::from_millis(200));
+            radios[1].reply(&[0x53, 1, 0]);
+        });
+        let start = Instant::now();
+        m.settle();
+        assert_eq!(m.devices()[0].status().link, Link::Ready);
+        let flight = m.devices()[1].status();
+        assert_eq!(flight.link, Link::Asleep);
+        assert!(!flight.awaiting_link);
+        assert!(start.elapsed() < Duration::from_millis(1200));
+    });
+}
+
 #[test]
 fn demo_lists_every_simulated_model() {
     let m = Manager::start(Source::Demo);

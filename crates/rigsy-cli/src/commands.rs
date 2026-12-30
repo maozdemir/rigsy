@@ -84,7 +84,8 @@ pub(super) fn models() {
         match m.protocol {
             Protocol::CloudIIIWired => can.push("colour, sidetone".into()),
             Protocol::Stinger3 => can.push("battery, mute status, sidetone, auto-off".into()),
-            Protocol::CloudIII => can.push("battery, colour, mute, sidetone, auto-off".into()),
+            Protocol::CloudIII => can.push("battery, colour, mute, sidetone and level, auto-off".into()),
+            Protocol::CloudIII0fcc => can.push("battery, colour, mute, sidetone, auto-off".into()),
             Protocol::Universal(DeviceKind::Alpha2 | DeviceKind::Flight2) => {
                 can.push("firmware, colour, battery, audio status, auto-off".into());
             }
@@ -109,7 +110,7 @@ pub(super) fn models() {
             }
             _ => {}
         }
-        if !m.tested {
+        if m.hardware_untested() {
             can.push("Not tested on real hardware".into());
         }
         say!("{:<24} {:<26} {}", m.slug, m.name, can.join(", "));
@@ -241,28 +242,40 @@ pub(super) fn pointer(m: &Manager, store: &Store, a: PointerArgs) -> Result<()> 
     Ok(())
 }
 
-pub(super) fn headset_cmd(m: &Manager, a: HeadsetArgs) -> Result<()> {
-    let d = find(m, &a.device)?;
+fn change_headset(
+    model: &catalog::Model,
+    link: Link,
+    a: HeadsetArgs,
+    mut send: impl FnMut(Setting),
+) -> Result<bool> {
     let mut settings = Vec::new();
     settings.extend(a.mute.map(|v| Setting::MicMuted(v.on())));
     settings.extend(a.sidetone.map(|v| Setting::Sidetone(v.on())));
     settings.extend(a.sidetone_volume.map(Setting::SidetoneVolume));
     settings.extend(a.auto_off.map(Setting::AutoOff));
     settings.extend(a.voice_prompts.map(|v| Setting::VoicePrompts(v.on())));
-    if a.equaliser.is_some() && !headset::abilities(d.model.protocol).equalizer {
-        bail!("{} has no equaliser Rigsy can set", d.model.name);
+    if link == Link::Asleep && (!settings.is_empty() || a.equaliser.is_some()) {
+        bail!("{} is off or asleep.", model.name);
+    }
+    if a.equaliser.is_some() && !headset::abilities(model.protocol).equalizer {
+        bail!("{} has no equaliser Rigsy can set", model.name);
     }
     settings.extend(a.equaliser.iter().flat_map(|c| headset::curve_changes(None, &c.0)));
     for s in &settings {
-        if headset::set(d.model.protocol, *s).is_empty() {
-            bail!("{} does not support {s:?}", d.model.name);
+        if headset::set(model.protocol, *s).is_empty() {
+            bail!("{} does not support {s:?}", model.name);
         }
     }
     let changed = !settings.is_empty();
     for s in settings {
-        d.set_headset(s);
+        send(s);
     }
-    if changed {
+    Ok(changed)
+}
+
+pub(super) fn headset_cmd(m: &Manager, a: HeadsetArgs) -> Result<()> {
+    let d = find(m, &a.device)?;
+    if change_headset(d.model, d.status().link, a, |s| d.set_headset(s))? {
         drain(m);
     }
     let s = d.status();
@@ -374,4 +387,30 @@ fn run_profiles(m: &Manager, store: &Store, follow: bool, sound: &Engine, stop: 
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn asleep_headset_rejects_changes_but_allows_status() {
+        let model = catalog::by_slug("cloud-alpha-2-wireless").unwrap();
+        let args = |auto_off| HeadsetArgs {
+            device: model.slug.into(),
+            mute: None,
+            sidetone: None,
+            sidetone_volume: None,
+            auto_off,
+            voice_prompts: None,
+            equaliser: None,
+        };
+        let mut settings = Vec::new();
+        assert!(!change_headset(model, Link::Asleep, args(None), |s| settings.push(s)).unwrap());
+        let result = change_headset(model, Link::Asleep, args(Some(10)), |s| settings.push(s));
+        assert_eq!(result.unwrap_err().to_string(), "Cloud Alpha 2 Wireless is off or asleep.");
+        assert!(settings.is_empty());
+        assert!(change_headset(model, Link::Ready, args(Some(10)), |s| settings.push(s)).unwrap());
+        assert_eq!(settings, [Setting::AutoOff(10)]);
+    }
 }

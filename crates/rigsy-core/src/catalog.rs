@@ -71,6 +71,15 @@ impl Model {
     pub fn is_headset(&self) -> bool {
         self.kind == Kind::Headset
     }
+
+    /// Show the hardware warning for newly supported audio interfaces.
+    pub fn hardware_untested(&self) -> bool {
+        !self.tested && matches!(
+            self.protocol,
+            Protocol::CloudIII0fcc | Protocol::CloudIIIWired | Protocol::Stinger3
+                | Protocol::Universal(_) | Protocol::QuadCast2S
+        )
+    }
 }
 
 mod models;

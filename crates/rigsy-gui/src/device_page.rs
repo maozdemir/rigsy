@@ -137,7 +137,7 @@ impl App {
             self.light.touch(&mut config, t, extend);
         }
 
-        if !d.model.tested {
+        if d.model.hardware_untested() {
             ui.label(soft("Not tested on real hardware"));
         }
         if st.audio_write_locked && matches!(st.link, Link::Failed(_)) {

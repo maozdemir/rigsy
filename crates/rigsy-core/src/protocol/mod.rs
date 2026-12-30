@@ -58,6 +58,7 @@ pub enum Protocol {
     Dart,
     CloudII,
     CloudIII,
+    CloudIII0fcc,
     CloudIIIWired,
     CloudIIIS,
     Stinger3,
@@ -73,7 +74,7 @@ impl Protocol {
     pub fn command_report(self) -> Option<u8> {
         match self {
             Protocol::CloudII => Some(0x06),
-            Protocol::CloudIII => Some(0x66),
+            Protocol::CloudIII | Protocol::CloudIII0fcc => Some(0x66),
             Protocol::CloudIIIS | Protocol::Stinger3 => Some(0x0c),
             Protocol::CloudAlpha | Protocol::CloudFlight => Some(0x21),
             _ => None,
@@ -81,7 +82,7 @@ impl Protocol {
     }
 
     pub(crate) fn single_write_audio(self) -> bool {
-        matches!(self, Self::CloudIII | Self::CloudIIIWired | Self::Stinger3 | Self::Universal(_) | Self::QuadCast2S)
+        matches!(self, Self::CloudIII0fcc | Self::CloudIIIWired | Self::Stinger3 | Self::Universal(_) | Self::QuadCast2S)
     }
 
     /// Models that fall back to their stored effect when frames stop coming.
@@ -91,6 +92,7 @@ impl Protocol {
             Protocol::Dart
                 | Protocol::CloudII
                 | Protocol::CloudIII
+                | Protocol::CloudIII0fcc
                 | Protocol::CloudIIIWired
                 | Protocol::CloudIIIS
                 | Protocol::Stinger3

@@ -45,9 +45,6 @@ fn pick<'a>(
 ) -> Vec<&'a DeviceInfo> {
     for rule in model.ifaces {
         let mut hits: Vec<&DeviceInfo> = found.iter().copied().filter(|d| matches(rule, d)).collect();
-        if rule.usage.is_none() && model.protocol == Protocol::CloudIII {
-            hits.retain(|d| d.product_id() != 0x0fcc);
-        }
         if hits.is_empty() {
             continue;
         }
@@ -95,10 +92,12 @@ pub(super) fn scan_usb(shared: &Shared, api: &mut Option<HidApi>, known: &mut Sp
     *shared.unrecognised.lock().unwrap() = unknown;
 
     known.retain(|path, _| api.device_list().any(|d| d.path() == path.as_c_str()));
-    let present: Vec<(&'static Model, CString)> = by_model
+    let mut present: Vec<_> = by_model
         .values()
-        .flat_map(|(m, found)| pick(m, found, |d| speaks(api, known, m, d)).into_iter().map(|d| (*m, d.path().to_owned())))
+        .flat_map(|(m, found)| pick(m, found, |d| speaks(api, known, m, d)).into_iter()
+            .map(|d| (*m, d.product_id(), d.path().to_owned())))
         .collect();
+    sort_present(&mut present);
 
     // Drop what was unplugged or stopped answering; blocked devices are tried
     // again each scan, so fixing permissions needs no restart.
@@ -107,7 +106,7 @@ pub(super) fn scan_usb(shared: &Shared, api: &mut Option<HidApi>, known: &mut Sp
         let keep = |d: &Arc<Device>| {
             d.alive()
                 && !matches!(d.status().link, Link::Blocked(_))
-                && present.iter().any(|(_, p)| p.to_string_lossy() == d.path)
+                && present.iter().any(|(_, _, p)| p.to_string_lossy() == d.path)
         };
         let (kept, gone) = devices.drain(..).partition(keep);
         *devices = kept;
@@ -117,7 +116,7 @@ pub(super) fn scan_usb(shared: &Shared, api: &mut Option<HidApi>, known: &mut Sp
         d.stop();
     }
 
-    for (model, path) in present {
+    for (model, _, path) in present {
         let name = path.to_string_lossy().into_owned();
         if shared.devices.lock().unwrap().iter().any(|d| d.path == name) {
             continue;
@@ -138,3 +137,44 @@ pub(super) fn scan_usb(shared: &Shared, api: &mut Option<HidApi>, known: &mut Sp
     Ok(())
 }
 
+fn sort_present(present: &mut [(&Model, u16, CString)]) {
+    // The order in which units are added determines their profile IDs.
+    present.sort_unstable_by(|(_, pid_a, path_a), (_, pid_b, path_b)| {
+        (pid_a, path_a).cmp(&(pid_b, path_b))
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ids_follow_pid_then_path() {
+        let shared = Shared::default();
+        let model = catalog::by_slug("cloud-iii-wireless").unwrap();
+        let mut present = [(0x0c9d, "a"), (0x05b7, "z"), (0x05b7, "b")]
+            .map(|(pid, path)| (model, pid, CString::new(path).unwrap()));
+        sort_present(&mut present);
+        for (model, _, path) in present {
+            add(&shared, model, path.into_string().unwrap(), Err("test".into()));
+        }
+        let devices = shared.devices.into_inner().unwrap();
+        let assignments: Vec<_> = devices.iter().map(|d| (d.id.as_str(), d.path.as_str())).collect();
+        for device in &devices {
+            device.stop();
+        }
+        assert_eq!(assignments, [
+            ("cloud-iii-wireless", "b"),
+            ("cloud-iii-wireless#2", "z"),
+            ("cloud-iii-wireless#3", "a"),
+        ]);
+    }
+
+    #[test]
+    fn older_cloud_iii_wireless_allows_feature_fallback() {
+        for pid in [0x05b7, 0x0c9d] {
+            assert!(!catalog::by_usb(catalog::VID_HP, pid).unwrap().protocol.single_write_audio());
+        }
+        assert!(catalog::by_usb(catalog::VID_HP, 0x0fcc).unwrap().protocol.single_write_audio());
+    }
+}

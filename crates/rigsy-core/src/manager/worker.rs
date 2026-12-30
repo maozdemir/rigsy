@@ -228,7 +228,7 @@ impl Worker {
         if self.model.has_pointer_settings() {
             self.send(self.pointer_reports(None))?;
         }
-        if self.model.is_headset() && !self.model.protocol.single_write_audio() {
+        if self.model.is_headset() && !matches!(self.model.protocol, Protocol::Universal(_)) {
             let now = self.config.headset.clone().unwrap_or_default();
             for s in now.changes_from(&HeadsetPrefs::default()) {
                 self.act(Cmd::Headset(s))?;
@@ -286,6 +286,7 @@ impl Worker {
         let mut s = self.status.write().unwrap();
         self.woke |= v && s.link == Link::Asleep;
         s.link = if v { Link::Ready } else { Link::Asleep };
+        s.awaiting_link = false;
     }
 
     fn note(&mut self, r: Reading) {

@@ -12,8 +12,7 @@ HyperX or HP. HyperX and the product names are trademarks of their owners and
 are used here only to say which hardware works.
 
 > Cloud III S Wireless has been tested on real hardware. The Pulsefire Dart
-> encoders are checked against captured USB traffic. Other models are tested
-> with simulated devices. macOS is untested.
+> encoders are checked against captured USB traffic. macOS is untested.
 
 ## What it does
 
@@ -35,7 +34,8 @@ What works depends on the model:
 | Alloy Origins, Origins Core, Origins 60, Origins 65, Elite 2 | Lighting |
 | Cloud III S Wireless | Battery, mute, sidetone, auto-off, voice prompts, 10-band equaliser |
 | Cloud Alpha Wireless | Battery, mute, sidetone, auto-off, voice prompts |
-| Cloud III Wireless | Battery, colour, mute, sidetone, auto-off. Not tested on real hardware |
+| Cloud III Wireless (05B7, 0C9D) | Battery, colour, mute, sidetone and level, auto-off |
+| Cloud III Wireless (0FCC) | Battery, colour, mute, sidetone on/off, auto-off. Not tested on real hardware |
 | Cloud III | Colour, sidetone on/off. Not tested on real hardware |
 | Cloud Stinger 3 Wireless (PC, Xbox, PlayStation) | Battery, colour, link, mute status, sidetone, auto-off. Not tested on real hardware |
 | Cloud Alpha 2 Wireless | Firmware, colour, battery, link, audio status, auto-off. Not tested on real hardware |
