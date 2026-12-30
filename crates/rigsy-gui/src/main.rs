@@ -10,6 +10,7 @@ mod profiles;
 mod sound;
 mod stage;
 mod theme;
+mod ui;
 mod updates;
 mod widgets;
 #[cfg(any(windows, test))]
@@ -68,6 +69,10 @@ fn main() -> anyhow::Result<()> {
 }
 
 fn run() -> anyhow::Result<Option<(Verified, bool)>> {
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == "--gallery") {
+        ui::gallery::run(std::env::args().skip(2))?;
+        return Ok(None);
+    }
     let Some(launch) = lifecycle::Launch::parse(std::env::args_os().skip(1))? else { return Ok(None) };
     #[cfg(windows)]
     let (instance, start_hidden) = if launch.integrates() {
@@ -96,6 +101,8 @@ fn run() -> anyhow::Result<Option<(Verified, bool)>> {
         options,
         Box::new(move |cc| {
             theme::install(&cc.egui_ctx);
+            ui::install(&cc.egui_ctx);
+            cc.egui_ctx.set_theme(egui::ThemePreference::System);
             let app = App::new(
                 demo, dir, install_on_exit, &cc.egui_ctx,
                 #[cfg(windows)]
