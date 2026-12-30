@@ -1,5 +1,7 @@
 use super::*;
 
+const ONBOARD: &str = "The mouse's own memory is in charge of its settings.";
+
 pub(super) fn identify(
     s: &mut Session<'_>,
 ) -> Result<Option<(String, &'static Model, Status)>, Error> {
@@ -27,12 +29,19 @@ pub(super) fn identify(
 fn read<T>(result: Result<T, Error>, status: &mut Status) -> Result<Option<T>, Error> {
     match result {
         Ok(value) => Ok(Some(value)),
-        Err(e @ (Error::Timeout | Error::ReceiverUnavailable | Error::Transport(_))) => {
+        Err(e) if link_fault(&e) => {
             status.link = Link::Asleep;
             Err(e)
         }
         Err(_) => Ok(None),
     }
+}
+
+pub(super) fn link_fault(error: &Error) -> bool {
+    matches!(
+        error,
+        Error::Timeout | Error::ReceiverUnavailable | Error::Transport(_) | Error::IndexMismatch
+    )
 }
 
 pub(super) fn read_battery(s: &mut Session<'_>, status: &mut Status) -> Result<(), Error> {
@@ -59,37 +68,60 @@ pub(super) fn read_battery(s: &mut Session<'_>, status: &mut Status) -> Result<(
 pub(super) fn read_live(s: &mut Session<'_>, status: &mut Status) -> Result<(), Error> {
     status.live_pointer.dpi = read(s.dpi(0), status)?.map(|d| d.current);
     status.live_pointer.interval_ms = read(s.report_rate(), status)?;
-    status.live_pointer.onboard = s.onboard_mode().ok();
+    status.live_pointer.onboard = read(s.onboard_mode(), status)?;
     Ok(())
 }
 
-pub(super) fn change_dpi(s: &mut Session<'_>, dpi: u16, status: &mut Status) {
+pub(super) fn change_dpi(s: &mut Session<'_>, dpi: u16, status: &mut Status) -> Result<(), Error> {
     let set = s.set_dpi(0, dpi);
-    let actual = read(s.dpi(0), status).ok().flatten().map(|d| d.current);
+    status.live_pointer.dpi_notice = Some("The mouse did not confirm the change");
+    let actual = read(s.dpi(0), status)?.map(|d| d.current);
     status.live_pointer.dpi = actual;
-    status.live_pointer.dpi_notice = notice(set, actual, dpi, "The mouse refused the DPI change");
+    if actual.is_some_and(|value| value != dpi) {
+        status.live_pointer.onboard = read(s.onboard_mode(), status)?;
+    }
+    status.live_pointer.dpi_notice = notice(
+        set,
+        actual,
+        dpi,
+        status.live_pointer.onboard,
+        "The mouse refused the DPI change",
+    );
+    Ok(())
 }
 
-pub(super) fn change_rate(s: &mut Session<'_>, ms: u8, status: &mut Status) {
+pub(super) fn change_rate(s: &mut Session<'_>, ms: u8, status: &mut Status) -> Result<(), Error> {
     let set = s.set_report_rate(ms);
-    let actual = read(s.report_rate(), status).ok().flatten();
+    status.live_pointer.rate_notice = Some("The mouse did not confirm the change");
+    let actual = read(s.report_rate(), status)?;
     status.live_pointer.interval_ms = actual;
-    status.live_pointer.rate_notice =
-        notice(set, actual, ms, "The mouse refused the polling rate change");
+    if actual.is_some_and(|value| value != ms) {
+        status.live_pointer.onboard = read(s.onboard_mode(), status)?;
+    }
+    status.live_pointer.rate_notice = notice(
+        set,
+        actual,
+        ms,
+        status.live_pointer.onboard,
+        "The mouse refused the polling rate change",
+    );
+    Ok(())
 }
 
 fn notice<T: Eq>(
     set: Result<(), Error>,
     actual: Option<T>,
     requested: T,
+    onboard: Option<bool>,
     refused: &'static str,
 ) -> Option<&'static str> {
     match (set, actual) {
+        (_, Some(value)) if value == requested => None,
+        (_, Some(_)) if onboard == Some(true) => Some(ONBOARD),
         (Err(Error::Device(_) | Error::UnsupportedValue | Error::UnsupportedFeature(_)), _) => {
             Some(refused)
         }
-        (_, Some(value)) if value != requested => Some(OTHER_APP),
+        (_, Some(_)) => Some(OTHER_APP),
         (_, None) => Some("The mouse did not confirm the change"),
-        _ => None,
     }
 }

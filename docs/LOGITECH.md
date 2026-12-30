@@ -33,31 +33,40 @@ labels them “Not tested on real hardware”.
 
 ## Request order on the receiver
 
-All requests below use report `11` and software ID `8`. Feature/function
-pairs use the feature ID for readability. The actual command contains the
-index returned by Root. Omitted payload bytes are zero.
+All requests below use report `11` and a software ID reserved for the
+process from `2–7` or `9–15`. The reply must echo that ID. Feature/function
+pairs use feature IDs for readability. The actual command contains the
+confirmed index. Omitted payload bytes are zero.
 
 1. Ping slot 1 with cookie 1.
-2. Root lookup `0005`, name length, name chunks at offsets 0 and 16.
-3. Root lookup `1004`, battery status.
-4. Root lookup `2201`, sensor count, sensor 0 DPI choices.
-5. Root lookup `8060`, supported interval mask.
-6. Read sensor 0 DPI, read the interval, root lookup `8100`, read mode.
-7. Ping slots 2, 3, 4, 5 and 6 in order. If the active profile sets values,
+2. Root lookup `0001`, verify the documented bootstrap index `01`, then read
+   count with `0001/0` and feature IDs with `0001/1` at indices `00–1c`.
+3. Root lookup `0005`, name length, name chunks at offsets 0 and 16.
+4. Root lookup `1004`, battery status.
+5. Root lookup `2201`, sensor count, sensor 0 DPI choices.
+6. Root lookup `8060`, supported interval mask.
+7. Read sensor 0 DPI, read the interval, Root lookup `8100`, read mode.
+8. Ping slots 2, 3, 4, 5 and 6 in order. If the active profile sets values,
    apply them after this discovery pass.
 
 Changing DPI on an awake mouse sends `2201/1` (DPI choices),
 `2201/3` (sensor 0 followed by the new big-endian DPI), then `2201/2`
 (sensor 0 read-back). Rate changes similarly use `8060/0`, `8060/2`,
 `8060/1`. A live write is sent once, including when a busy reply arrives.
-The read-back is shown even if the write was refused or another app changed
-the value. Root lookups repeat only when the cache has been cleared.
+The read-back is shown after a refusal or a conflicting change. When the
+read-back differs from the requested value, Rigsy reads `8100/2` to check
+whether the mouse's own memory is in charge. A later matching read clears
+the notice.
 
 One worker owns the receiver and keeps one outstanding request across all
-slots. It pings unavailable slots every 30 seconds and rechecks a slot after
-a receiver connection notification. The reference documents no `2201` DPI
-notification. Rigsy reads live settings every 15 seconds and battery about
-once a minute. On wake or reconnect, it applies the active profile once.
+slots. After a timeout, it drops replies until a ping echoes the new cookie.
+A Root lookup that disagrees with the Feature Set clears the cached lookups
+and restarts discovery. Rigsy reads live settings every 15 seconds and
+battery about once a minute. It retries a recently ready slot every 1.5
+seconds and considers it asleep after three consecutive failures.
+Unavailable slots are checked every 30 seconds and on connection
+notifications. A disconnect notification or the sleep threshold permits
+one profile reapplication after the slot recovers.
 
 Root, name, feature listing, battery, DPI, interval and mode reads share a
 command allow-list with the two live setters. Rigsy leaves on-board memory

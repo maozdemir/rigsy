@@ -3,6 +3,7 @@
 mod commands;
 mod frame;
 mod session;
+mod software_id;
 
 pub use commands::{Battery, Dpi, DpiList, DpiValue, Feature, FeatureIndex, Version};
 pub use frame::{DeviceError, ReportSize, RequestError};

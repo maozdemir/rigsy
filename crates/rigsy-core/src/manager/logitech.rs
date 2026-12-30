@@ -5,8 +5,10 @@ use crate::protocol::hidpp::{
 };
 
 mod reading;
+mod slot;
 mod usb;
 use reading::{change_dpi, change_rate, identify, read_battery, read_live};
+use slot::Slot;
 pub(super) use usb::scan;
 
 const DISCOVERY: Duration = Duration::from_secs(30);
@@ -53,6 +55,7 @@ impl Endpoint {
             let mut io = Input {
                 io,
                 events: [None; 6],
+                disconnected: [false; 6],
                 receiver,
             };
             let targets = if receiver {
@@ -77,13 +80,16 @@ impl Endpoint {
                 }
                 for (index, slot) in slots.iter_mut().enumerate() {
                     let event = io.events[index];
-                    if event == Some(false) {
+                    if std::mem::take(&mut io.disconnected[index]) {
                         slot.sleep();
                     }
-                    if event.is_some() && now >= slot.retry_at {
+                    if event == Some(false) {
                         io.events[index] = None;
-                        slot.discover(&shared, &path, &mut io);
-                    } else if sweep && !slot.ready() {
+                    } else if (event == Some(true) && now >= slot.retry_at)
+                        || slot.retry_discovery(now)
+                        || (sweep && !slot.ready())
+                    {
+                        io.events[index] = None;
                         slot.discover(&shared, &path, &mut io);
                     }
                     slot.tick(&mut io, now);
@@ -120,6 +126,7 @@ impl Drop for Endpoint {
 struct Input {
     io: Box<dyn Transport>,
     events: [Option<bool>; 6],
+    disconnected: [bool; 6],
     receiver: bool,
 }
 
@@ -136,6 +143,11 @@ impl Input {
 
 impl Transport for Input {
     fn send(&mut self, report: &Report) -> Result<(), TransportError> {
+        if let [_, slot @ 1..=6, ..] = report.bytes.as_slice() {
+            if self.disconnected[usize::from(*slot - 1)] {
+                return Err(TransportError("receiver slot disconnected".into()));
+            }
+        }
         self.io.send(report)
     }
 
@@ -146,169 +158,12 @@ impl Transport for Input {
         if let (true, Some([0x10, slot @ 1..=6, 0x41, _, flags, ..])) =
             (self.receiver, bytes.as_deref())
         {
-            self.events[usize::from(*slot - 1)] = Some(flags & 0x40 == 0);
+            let index = usize::from(*slot - 1);
+            let connected = flags & 0x40 == 0;
+            self.events[index] = Some(connected);
+            self.disconnected[index] |= !connected;
         }
         Ok(bytes)
-    }
-}
-
-struct Slot {
-    target: Target,
-    cache: Cache,
-    client: Option<(Arc<Device>, Receiver<Cmd>)>,
-    desired: LivePointer,
-    reapply: bool,
-    retry_at: Instant,
-    live_at: Instant,
-    battery_at: Instant,
-}
-
-impl Slot {
-    fn new(target: Target) -> Self {
-        let now = Instant::now();
-        Self {
-            target,
-            cache: Cache::default(),
-            client: None,
-            desired: LivePointer::default(),
-            reapply: false,
-            retry_at: now,
-            live_at: now,
-            battery_at: now,
-        }
-    }
-
-    fn run<T>(&mut self, io: &mut dyn Transport, act: impl FnOnce(&mut Session<'_>) -> T) -> T {
-        self.cache.run(
-            io,
-            self.target,
-            Options {
-                report_size: ReportSize::Long,
-                ..Options::default()
-            },
-            act,
-        )
-    }
-
-    fn ready(&self) -> bool {
-        self.client
-            .as_ref()
-            .is_some_and(|(d, _)| d.status.read().unwrap().link == Link::Ready)
-    }
-
-    fn sleep(&mut self) {
-        if let Some((device, _)) = &self.client {
-            device.status.write().unwrap().link = Link::Asleep;
-        }
-        self.cache.forget_features();
-    }
-
-    fn discover(&mut self, shared: &Shared, path: &str, io: &mut dyn Transport) {
-        self.retry_at = Instant::now() + Duration::from_secs(1);
-        self.cache.forget_features();
-        let mut version = self.run(io, |s| s.version());
-        if self.target == Target::Cable && matches!(version, Err(Error::Timeout)) {
-            self.target = Target::CableIndexZero;
-            version = self.run(io, |s| s.version());
-            if version.is_err() {
-                self.target = Target::Cable;
-            }
-        }
-        if !version.is_ok_and(|v| v.major >= 2) {
-            self.sleep();
-            return;
-        }
-        let (name, model, mut status) = match self.run(io, identify) {
-            Ok(Some(found)) => found,
-            Err(Error::Timeout | Error::ReceiverUnavailable | Error::Transport(_)) => {
-                self.sleep();
-                return;
-            }
-            _ => {
-                if let Some((device, _)) = self.client.take() {
-                    remove(shared, &device);
-                }
-                return;
-            }
-        };
-        let mut devices = shared.devices.lock().unwrap();
-        if let Some((device, _)) = &self.client {
-            if devices.iter().any(|d| Arc::ptr_eq(d, device)) && device.name() == name {
-                let was = device.status();
-                status.live_pointer.changes = was.live_pointer.changes;
-                self.reapply |= was.link != Link::Ready;
-                *device.status.write().unwrap() = status;
-                self.live_at = Instant::now() + LIVE;
-                self.battery_at = Instant::now() + BATTERY;
-                return;
-            }
-            devices.retain(|d| !Arc::ptr_eq(d, device));
-        }
-        self.client = publish(shared, &mut devices, path, model, name, status);
-        self.desired = LivePointer::default();
-        self.reapply = false;
-        self.live_at = Instant::now() + LIVE;
-        self.battery_at = Instant::now() + BATTERY;
-    }
-
-    fn tick(&mut self, io: &mut dyn Transport, now: Instant) {
-        let Some((device, rx)) = &self.client else {
-            return;
-        };
-        let device = device.clone();
-        let mut desired = self.desired;
-        let mut retry = LivePointer::default();
-        for cmd in rx.try_iter() {
-            match cmd {
-                Cmd::Configure(config, _) => desired = config.live_pointer.unwrap_or_default(),
-                Cmd::RetryLivePointer(values) => {
-                    retry.dpi = values.dpi.or(retry.dpi);
-                    retry.interval_ms = values.interval_ms.or(retry.interval_ms);
-                }
-                _ => {}
-            }
-        }
-        let before = std::mem::replace(&mut self.desired, desired);
-        if !self.ready() {
-            return;
-        }
-        let mut status = device.status();
-        if device.model.has_live_pointer() {
-            let reapply = std::mem::take(&mut self.reapply);
-            if desired.dpi.is_none() {
-                status.live_pointer.dpi_notice = None;
-            }
-            if desired.interval_ms.is_none() {
-                status.live_pointer.rate_notice = None;
-            }
-            let mut changed = false;
-            if let Some(dpi) = desired
-                .dpi
-                .filter(|_| reapply || desired.dpi != before.dpi || retry.dpi == desired.dpi)
-            {
-                self.run(io, |s| change_dpi(s, dpi, &mut status));
-                changed = true;
-            }
-            if let Some(ms) = desired.interval_ms.filter(|_| {
-                status.link == Link::Ready
-                    && (reapply
-                        || desired.interval_ms != before.interval_ms
-                        || retry.interval_ms == desired.interval_ms)
-            }) {
-                self.run(io, |s| change_rate(s, ms, &mut status));
-                changed = true;
-            }
-            status.live_pointer.changes += u64::from(changed);
-            if !changed && now >= self.live_at {
-                self.live_at = now + LIVE;
-                let _ = self.run(io, |s| read_live(s, &mut status));
-            }
-        }
-        if status.link == Link::Ready && now >= self.battery_at {
-            self.battery_at = now + BATTERY;
-            let _ = self.run(io, |s| read_battery(s, &mut status));
-        }
-        *device.status.write().unwrap() = status;
     }
 }
 

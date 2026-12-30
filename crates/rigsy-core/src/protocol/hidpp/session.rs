@@ -10,9 +10,12 @@ use thiserror::Error;
 use crate::transport::{Transport, TransportError};
 
 use super::{
-    commands as c, Battery, DeviceError, Dpi, DpiList, Feature, FeatureIndex, Reply, ReportSize,
-    Request, RequestError, Version,
+    commands as c, software_id, Battery, DeviceError, Dpi, DpiList, FeatureIndex, Reply,
+    ReportSize, Request, RequestError, Version,
 };
+
+mod discovery;
+use discovery::IndexMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
@@ -42,7 +45,6 @@ impl Target {
 #[derive(Clone, Copy, Debug)]
 pub struct Options {
     pub report_size: ReportSize,
-    pub software_id: u8,
     /// How long to wait for a reply to each send.
     pub timeout: Duration,
     /// Extra sends after a matching busy error. Silence never triggers a resend.
@@ -53,7 +55,6 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             report_size: ReportSize::Short,
-            software_id: 8,
             timeout: Duration::from_millis(250),
             busy_retries: 2,
         }
@@ -76,6 +77,10 @@ pub enum Error {
     ReceiverUnavailable,
     #[error("HID++ feature {0:#06x} is unavailable")]
     UnsupportedFeature(u16),
+    #[error("HID++ Root lookup disagrees with the Feature Set")]
+    IndexMismatch,
+    #[error("no HID++ software ID is available for this process")]
+    SoftwareIdUnavailable,
     #[error("the HID++ device exposes no supported battery feature")]
     UnsupportedBattery,
     #[error("value is outside the device's advertised choices")]
@@ -95,7 +100,9 @@ impl From<c::InvalidPayload> for Error {
 #[derive(Default)]
 pub(crate) struct Cache {
     features: HashMap<u16, Option<FeatureIndex>>,
+    map: IndexMap,
     ping_cookie: u8,
+    needs_ping: bool,
 }
 
 impl Cache {
@@ -104,9 +111,9 @@ impl Cache {
         io: &mut dyn Transport,
         target: Target,
         options: Options,
-        act: impl FnOnce(&mut Session<'_>) -> T,
-    ) -> T {
-        let mut session = Session::new(io, target, options).expect("valid endpoint options");
+        act: impl FnOnce(&mut Session<'_>) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let mut session = Session::new(io, target, options)?;
         session.cache = std::mem::take(self);
         let result = act(&mut session);
         *self = session.cache;
@@ -115,6 +122,12 @@ impl Cache {
 
     pub(crate) fn forget_features(&mut self) {
         self.features.clear();
+    }
+
+    pub(crate) fn disconnect(&mut self) {
+        self.forget_features();
+        self.map = IndexMap::default();
+        self.needs_ping = true;
     }
 }
 
@@ -125,12 +138,13 @@ pub struct Session<'a> {
     target: Target,
     index: u8,
     options: Options,
+    software_id: u8,
     cache: Cache,
 }
 
 impl<'a> Session<'a> {
     pub fn new(io: &'a mut dyn Transport, target: Target, options: Options) -> Result<Self, Error> {
-        if options.timeout.is_zero() || !(1..=15).contains(&options.software_id) {
+        if options.timeout.is_zero() {
             return Err(Error::InvalidOptions);
         }
         Ok(Self {
@@ -138,6 +152,7 @@ impl<'a> Session<'a> {
             target,
             index: target.index()?,
             options,
+            software_id: software_id::get().ok_or(Error::SoftwareIdUnavailable)?,
             cache: Cache::default(),
         })
     }
@@ -148,29 +163,15 @@ impl<'a> Session<'a> {
         match self.execute(0, c::PING, &[0, 0, cookie], |data| {
             data.get(2) == Some(&cookie)
         }) {
-            Ok(data) => Ok(c::version(&data, cookie)?),
-            Err(Error::Device(DeviceError::Register(1))) => Ok(Version { major: 1, minor: 0 }),
+            Ok(data) => {
+                self.cache.needs_ping = false;
+                Ok(c::version(&data, cookie)?)
+            }
+            Err(Error::Device(DeviceError::Register(1))) if !self.cache.needs_ping => {
+                Ok(Version { major: 1, minor: 0 })
+            }
             Err(error) => Err(error),
         }
-    }
-
-    /// Root lookup caches both present and absent feature IDs for this device.
-    pub fn feature_index(&mut self, id: u16) -> Result<Option<FeatureIndex>, Error> {
-        if let Some(&entry) = self.cache.features.get(&id) {
-            return Ok(entry);
-        }
-        let data = self.execute(0, c::LOOKUP, &id.to_be_bytes(), |_| true)?;
-        let feature = c::lookup(&data)?;
-        let entry = (feature.index != 0 || id == c::ROOT).then_some(feature);
-        self.cache.features.insert(id, entry);
-        Ok(entry)
-    }
-
-    pub fn features(&mut self) -> Result<Vec<Feature>, Error> {
-        let count = c::first(&self.call(c::FEATURE_COUNT, &[])?)?;
-        (0..=count)
-            .map(|index| Ok(c::feature(index, &self.call(c::FEATURE_AT, &[index])?)?))
-            .collect()
     }
 
     pub fn name(&mut self) -> Result<String, Error> {
@@ -267,21 +268,29 @@ impl<'a> Session<'a> {
         if !c::allowed(command, parameters) {
             return Err(Error::CommandNotAllowed);
         }
-        let request = Request::new(
-            self.index,
-            index,
-            command.function,
-            self.options.software_id,
-        )?;
-        let result = self.exchange(request, parameters, accepts, c::is_write(command));
-        if matches!(
-            result,
-            Err(Error::ReceiverUnavailable
-                | Error::Timeout
-                | Error::Transport(_)
-                | Error::Device(DeviceError::Feature(6)))
-        ) {
-            self.cache.forget_features();
+        if self.cache.needs_ping && (command.feature, command.function) != (c::ROOT, 1) {
+            self.version()?;
+        }
+        let request = Request::new(self.index, index, command.function, self.software_id)?;
+        let report = request.encode(self.options.report_size, parameters)?;
+        if self.cache.map.index_for(command.feature) != Some(report.bytes[2]) {
+            return Err(Error::CommandNotAllowed);
+        }
+        let recovering =
+            self.cache.needs_ping && (command.feature, command.function) == (c::ROOT, 1);
+        let result = self.exchange(request, &report, accepts, c::is_write(command), recovering);
+        match result {
+            Err(Error::ReceiverUnavailable | Error::Device(DeviceError::Feature(6))) => {
+                self.cache.disconnect();
+            }
+            Err(Error::Timeout | Error::Transport(_)) => {
+                self.cache.needs_ping = true;
+                self.cache.forget_features();
+            }
+            _ => {}
+        }
+        if self.target.is_receiver() && matches!(result, Err(Error::Timeout)) {
+            return Err(Error::ReceiverUnavailable);
         }
         result
     }
@@ -289,15 +298,15 @@ impl<'a> Session<'a> {
     fn exchange(
         &mut self,
         request: Request,
-        parameters: &[u8],
+        report: &crate::protocol::Report,
         accepts: impl Fn(&[u8]) -> bool,
         write: bool,
+        recovering: bool,
     ) -> Result<Vec<u8>, Error> {
-        let report = request.encode(self.options.report_size, parameters)?;
         let mut retries = if write { 0 } else { self.options.busy_retries };
         loop {
-            self.io.send(&report)?;
-            match self.wait_for_reply(request, &accepts) {
+            self.io.send(report)?;
+            match self.wait_for_reply(request, &accepts, recovering) {
                 Err(Error::Device(DeviceError::Feature(8) | DeviceError::Register(7)))
                     if retries > 0 =>
                 {
@@ -313,12 +322,14 @@ impl<'a> Session<'a> {
         &mut self,
         request: Request,
         accepts: &impl Fn(&[u8]) -> bool,
+        recovering: bool,
     ) -> Result<Vec<u8>, Error> {
         let start = Instant::now();
         while start.elapsed() < self.options.timeout {
             if let Some(bytes) = self.io.poll()? {
                 match request.reply(&bytes) {
                     Some(Reply::Data(data)) if accepts(data) => return Ok(data.to_vec()),
+                    Some(Reply::Error(_)) if recovering => {}
                     Some(Reply::Error(DeviceError::Register(4 | 8)))
                         if self.target.is_receiver() =>
                     {
@@ -332,10 +343,6 @@ impl<'a> Session<'a> {
                 thread::sleep(remaining.min(Duration::from_millis(1)));
             }
         }
-        Err(if self.target.is_receiver() {
-            Error::ReceiverUnavailable
-        } else {
-            Error::Timeout
-        })
+        Err(Error::Timeout)
     }
 }

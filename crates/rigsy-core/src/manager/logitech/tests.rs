@@ -1,6 +1,8 @@
 use super::*;
 use crate::sim::G502;
 
+mod safety;
+
 #[derive(Default)]
 struct Mouse {
     sim: G502,
@@ -8,6 +10,9 @@ struct Mouse {
     override_dpi: Option<u16>,
     reply: Option<Vec<u8>>,
     other_type: Option<u8>,
+    drop_mode_lookup: bool,
+    late: Option<Vec<u8>>,
+    release_late: bool,
 }
 
 impl Transport for Mouse {
@@ -16,22 +21,29 @@ impl Transport for Mouse {
         self.requests.push(b.clone());
         self.sim.send(report)?;
         self.reply = self.sim.poll()?;
+        if self.drop_mode_lookup && b[2] == 0 && b[3] >> 4 == 0 && b[4..6] == [0x81, 0] {
+            self.drop_mode_lookup = false;
+            self.late = self.reply.take();
+        }
         if let Some(kind) = self.other_type {
             let reply = self.reply.as_mut().unwrap();
-            match b[2..4] {
-                [3, 8] => reply[4] = 11,
-                [3, 0x18] => reply[4..15].copy_from_slice(b"Other Mouse"),
-                [3, 0x28] => reply[4] = kind,
+            match (b[2], b[3] >> 4) {
+                (3, 0) => reply[4] = 11,
+                (3, 1) => reply[4..15].copy_from_slice(b"Other Mouse"),
+                (3, 2) => reply[4] = kind,
                 _ => {}
             }
         }
-        if let Some(dpi) = self.override_dpi.filter(|_| b[2..4] == [7, 0x38]) {
+        if let Some(dpi) = self.override_dpi.filter(|_| (b[2], b[3] >> 4) == (7, 3)) {
             self.sim.dpi = dpi;
         }
         Ok(())
     }
 
     fn poll(&mut self) -> Result<Option<Vec<u8>>, TransportError> {
+        if self.release_late && self.reply.is_some() && self.late.is_some() {
+            return Ok(self.late.take());
+        }
         Ok(self.reply.take())
     }
 }
@@ -47,7 +59,8 @@ fn messages(io: &Mouse) -> Vec<Vec<u8>> {
         .map(|r| {
             assert_eq!(r.len(), 20);
             assert_eq!(r[0], 0x11);
-            r[1..7].to_vec()
+            assert!(!matches!(r[3] & 0xf, 0 | 1 | 8));
+            [r[1], r[2], r[3] >> 4, r[4], r[5], r[6]].to_vec()
         })
         .collect()
 }
@@ -86,27 +99,28 @@ fn startup_is_read_only_and_uses_the_mouse_choices() {
             step: 50
         },]
     );
+    let mut expected = vec![[1, 0, 1, 0, 0, 1], [1, 0, 0, 0, 1, 0], [1, 1, 0, 0, 0, 0]];
+    expected.extend((0..=28).map(|index| [1, 1, 1, index, 0, 0]));
+    expected.extend([
+        [1, 0, 0, 0, 5, 0],
+        [1, 3, 0, 0, 0, 0],
+        [1, 3, 1, 0, 0, 0],
+        [1, 3, 1, 16, 0, 0],
+        [1, 0, 0, 0x10, 4, 0],
+        [1, 6, 1, 0, 0, 0],
+        [1, 0, 0, 0x22, 1, 0],
+        [1, 7, 0, 0, 0, 0],
+        [1, 7, 1, 0, 0, 0],
+        [1, 0, 0, 0x80, 0x60, 0],
+        [1, 11, 0, 0, 0, 0],
+        [1, 7, 2, 0, 0, 0],
+        [1, 11, 1, 0, 0, 0],
+        [1, 0, 0, 0x81, 0, 0],
+        [1, 9, 2, 0, 0, 0],
+    ]);
     assert_eq!(
         messages(&io),
-        [
-            [1, 0, 0x18, 0, 0, 1],
-            [1, 0, 8, 0, 5, 0],
-            [1, 3, 8, 0, 0, 0],
-            [1, 3, 0x18, 0, 0, 0],
-            [1, 3, 0x18, 16, 0, 0],
-            [1, 0, 8, 0x10, 4, 0],
-            [1, 6, 0x18, 0, 0, 0],
-            [1, 0, 8, 0x22, 1, 0],
-            [1, 7, 8, 0, 0, 0],
-            [1, 7, 0x18, 0, 0, 0],
-            [1, 0, 8, 0x80, 0x60, 0],
-            [1, 11, 8, 0, 0, 0],
-            [1, 7, 0x28, 0, 0, 0],
-            [1, 11, 0x18, 0, 0, 0],
-            [1, 0, 8, 0x81, 0, 0],
-            [1, 9, 0x28, 0, 0, 0],
-        ]
-        .map(Vec::from)
+        expected.into_iter().map(Vec::from).collect::<Vec<_>>()
     );
 }
 
@@ -128,9 +142,10 @@ fn writes_once_then_reports_actual_values_and_reapplies_once_after_sleep() {
     assert_eq!(
         messages(&io),
         [
-            [1, 7, 0x18, 0, 0, 0],
-            [1, 7, 0x38, 0, 4, 226],
-            [1, 7, 0x28, 0, 0, 0],
+            [1, 7, 1, 0, 0, 0],
+            [1, 7, 3, 0, 4, 226],
+            [1, 7, 2, 0, 0, 0],
+            [1, 9, 2, 0, 0, 0],
         ]
         .map(Vec::from)
     );
@@ -143,21 +158,27 @@ fn writes_once_then_reports_actual_values_and_reapplies_once_after_sleep() {
     });
     slot.tick(&mut io, Instant::now());
     assert_eq!(
-        io.requests.iter().filter(|r| r[2..4] == [7, 0x38]).count(),
+        io.requests
+            .iter()
+            .filter(|r| r[2] == 7 && r[3] >> 4 == 3)
+            .count(),
         1
     );
     io.requests.clear();
     io.sim.dpi = 2100;
     slot.tick(&mut io, Instant::now() + LIVE);
     assert_eq!(d.status().live_pointer.dpi, Some(2100));
-    assert!(io.requests.iter().all(|r| r[2..4] != [7, 0x38]));
+    assert!(io.requests.iter().all(|r| r[2] != 7 || r[3] >> 4 != 3));
     slot.sleep();
     slot.discover(&shared, "sim:test", &mut io);
     io.requests.clear();
     slot.tick(&mut io, Instant::now());
     slot.tick(&mut io, Instant::now());
     assert_eq!(
-        io.requests.iter().filter(|r| r[2..4] == [7, 0x38]).count(),
+        io.requests
+            .iter()
+            .filter(|r| r[2] == 7 && r[3] >> 4 == 3)
+            .count(),
         1
     );
 }
@@ -175,14 +196,17 @@ fn shows_onboard_mode_and_refusal_without_switching_modes() {
     ));
     slot.tick(&mut io, Instant::now());
     let status = d.status().live_pointer;
-    assert_eq!(status.dpi_notice, Some("The mouse refused the DPI change"));
+    assert_eq!(
+        status.dpi_notice,
+        Some("The mouse's own memory is in charge of its settings.")
+    );
     assert_eq!(status.dpi, Some(1200));
     assert_eq!(status.interval_ms, Some(4));
     assert!(io
         .requests
         .iter()
         .filter(|r| r[2] == 9)
-        .all(|r| r[3] == 0x28));
+        .all(|r| r[3] >> 4 == 2));
     assert_eq!(d.id, catalog::G502_X);
 }
 
@@ -216,28 +240,30 @@ fn only_the_named_g502_writes_and_other_mice_are_battery_only() {
 fn public_session_builders_emit_only_allow_listed_pairs() {
     let mut io = Mouse::default();
     let mut slot = Slot::new(Target::ReceiverSlot(1));
-    let features = slot.run(&mut io, |s| {
-        s.version().unwrap();
-        let features = s.features().unwrap();
-        s.name().unwrap();
-        s.device_type().unwrap();
-        s.battery().unwrap();
-        s.sensor_count().unwrap();
-        s.dpi_list(0).unwrap();
-        s.dpi(0).unwrap();
-        s.set_dpi(0, 1250).unwrap();
-        s.report_rate_mask().unwrap();
-        s.report_rate().unwrap();
-        s.set_report_rate(4).unwrap();
-        s.onboard_mode().unwrap();
-        for id in [
-            0x0003, 0x1802, 0x1803, 0x1806, 0x1811, 0x1805, 0x1830, 0x1875, 0x1861, 0x1890, 0x18a1,
-            0x1801, 0x1e00, 0x1e22, 0x1eb0, 0x18b1, 0x18c0,
-        ] {
-            assert!(matches!(s.feature_index(id), Err(Error::CommandNotAllowed)));
-        }
-        features
-    });
+    let features = slot
+        .run(&mut io, |s| {
+            s.version().unwrap();
+            let features = s.features().unwrap();
+            s.name().unwrap();
+            s.device_type().unwrap();
+            s.battery().unwrap();
+            s.sensor_count().unwrap();
+            s.dpi_list(0).unwrap();
+            s.dpi(0).unwrap();
+            s.set_dpi(0, 1250).unwrap();
+            s.report_rate_mask().unwrap();
+            s.report_rate().unwrap();
+            s.set_report_rate(4).unwrap();
+            s.onboard_mode().unwrap();
+            for id in [
+                0x0003, 0x1802, 0x1803, 0x1806, 0x1811, 0x1805, 0x1830, 0x1875, 0x1861, 0x1890,
+                0x18a1, 0x1801, 0x1e00, 0x1e22, 0x1eb0, 0x18b1, 0x18c0,
+            ] {
+                assert!(matches!(s.feature_index(id), Err(Error::CommandNotAllowed)));
+            }
+            Ok(features)
+        })
+        .unwrap();
     let expected = [
         (0, 1),
         (0, 0),
@@ -276,8 +302,10 @@ fn receiver_disconnect_carries_a_protocol_byte_and_is_routed_by_slot() {
             ..Default::default()
         }),
         events: [None; 6],
+        disconnected: [false; 6],
         receiver: true,
     };
     io.drain().unwrap();
     assert_eq!(io.events, [None, None, None, Some(false), None, None]);
+    assert!(io.disconnected[3]);
 }
