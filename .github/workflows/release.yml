@@ -109,6 +109,26 @@ jobs:
             if (Test-Path $machine) { throw "Rigsy startup metadata remains after uninstall" }
             Assert-NoRunEntry
           }
+          # Update this build to a higher version: the choice must be carried over.
+          $PSNativeCommandUseErrorActionPreference = $true
+          $v = [version]$env:VERSION
+          $next = "$($v.Major).$($v.Minor).$($v.Build + 1)"
+          $nextMsi = Join-Path $env:RUNNER_TEMP "rigsy-$next-x64.msi"
+          $nextObj = Join-Path $env:RUNNER_TEMP "rigsy-next.wixobj"
+          & "$env:WIX\bin\candle.exe" -nologo -arch x64 "-dVersion=$next" -dBin=target/release `
+            -out $nextObj packaging/windows/rigsy.wxs
+          & "$env:WIX\bin\light.exe" -nologo -ext WixUIExtension -spdb -out $nextMsi $nextObj
+          Invoke-Msi "/i" @("LAUNCHATSTARTUP=no")
+          $before = Get-ItemProperty $machine -ErrorAction Stop
+          $msi = $nextMsi
+          Invoke-Msi "/i" @("LAUNCHATSTARTUP=yes")
+          $after = Get-ItemProperty $machine -ErrorAction Stop
+          if ($after.StartupChoice -cne "no" -or !$before.StartupChoiceStamp -or
+              $after.StartupChoiceStamp -cne $before.StartupChoiceStamp) {
+            throw "An update did not keep the startup choice"
+          }
+          Invoke-Msi "/x"
+          if (Test-Path $machine) { throw "Rigsy startup metadata remains after the update test" }
       - name: Audit installer process launches
         shell: pwsh
         run: |
