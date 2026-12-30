@@ -62,7 +62,7 @@ fn startup_decision_table() {
                         };
                         let state = Startup::load(&mut registry, Some(exe), &mut settings).unwrap();
                         let fresh = stamp == Some("new");
-                        let wanted = saved.unwrap_or(if fresh { yes } else { true });
+                        let wanted = if fresh { yes } else { saved.unwrap_or(true) };
                         assert_eq!(state.available(), installed);
                         assert_eq!(state.enabled(), installed && wanted && !disabled);
                         assert_eq!(state.disabled_by_windows(), installed && disabled);

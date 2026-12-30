@@ -67,7 +67,7 @@ impl Instance {
             InstanceWait::Acquired => Ok(Some(Self { mutex, open })),
             InstanceWait::Opened => Ok(None),
             InstanceWait::Pending => {
-                show_message("Rigsy is not responding. Close it in Task Manager and try again.");
+                show_message("Rigsy is already running but does not answer. Close any open file window in Rigsy. If that does not help, end Rigsy in Task Manager and try again.");
                 Ok(None)
             }
         }

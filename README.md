@@ -115,8 +115,8 @@ fight over it.
 The installer ticks **Launch at startup** by default. Start Rigsy once after
 installation to apply the setting to your Windows account. For silent installs,
 pass `LAUNCHATSTARTUP=yes` or `LAUNCHATSTARTUP=no` to make an explicit choice.
-Without that property, an update keeps your choice and enables startup if you
-have never set it.
+The property counts on a first install only. An update keeps your choice, and
+turns startup on if you have never set it.
 
 The first time you press X, Rigsy asks whether to keep running in the tray or
 quit. To reopen the window, click the Rigsy tray icon. To exit, choose **Quit**
