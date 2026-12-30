@@ -1,25 +1,24 @@
 use eframe::egui::{self, Ui};
-use rigsy_core::profile::{read_profile, write, Profile, Settings, Store};
-use std::path::{Path, PathBuf};
-
-use crate::{
-    theme::*,
-    updates::Updates,
-    widgets::{icon_button, primary, toggle, Icon},
+use rigsy_core::profile::{read_profile, write, Profile, Store};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
 };
+
+use crate::ui::{icons::Icon, parts::*};
 
 #[derive(Default)]
 pub struct ProfilesUi {
-    pub updates: Option<Updates>,
-    rename: Option<(usize, String)>,
-    confirm_delete: Option<usize>,
+    rename: Option<Rename>,
+    confirm_delete: Option<String>,
+    open_apps: BTreeSet<String>,
     new_app: String,
 }
 
-impl ProfilesUi {
-    pub fn new(demo: bool, check_updates: bool, ctx: &egui::Context) -> Self {
-        Self { updates: Updates::new(demo, check_updates, ctx), ..Self::default() }
-    }
+struct Rename {
+    profile: String,
+    value: String,
+    focus: bool,
 }
 
 pub enum Action {
@@ -41,7 +40,9 @@ impl FileDialog {
         let dialog = rfd::FileDialog::new().add_filter("Rigsy profile", &["toml"]);
         match self {
             Self::Import => dialog.pick_file(),
-            Self::Export(profile) => dialog.set_file_name(format!("{}.toml", profile.name)).save_file(),
+            Self::Export(profile) => dialog
+                .set_file_name(format!("{}.toml", profile.name))
+                .save_file(),
         }
     }
 
@@ -67,153 +68,223 @@ fn unique_name(list: &[Profile], base: &str) -> String {
     if !taken(base) {
         return base.to_owned();
     }
-    (2..).map(|n| format!("{base} {n}")).find(|n| !taken(n)).expect("unbounded range")
+    (2..)
+        .map(|n| format!("{base} {n}"))
+        .find(|n| !taken(n))
+        .expect("unbounded range")
 }
 
 pub fn show(
     ui: &mut Ui,
-    s: &mut ProfilesUi,
+    state: &mut ProfilesUi,
     list: &mut [Profile],
     current: usize,
-    settings: &mut Settings,
     running: &[String],
     store: &Store,
 ) -> Option<Action> {
-    let mut act = None;
-    ui.heading("Profiles");
-    ui.label(soft("A profile holds the settings for all your devices."));
-    ui.add_space(6.0);
-    ui.horizontal(|ui| {
-        if primary(ui, "New profile").clicked() {
-            act = Some(Action::Add(Profile::new(unique_name(list, "New profile"))));
-        }
-        if ui.button("Import…").clicked() {
-            act = Some(Action::FileDialog(FileDialog::Import));
-        }
-        ui.add_space(10.0);
-        toggle(ui, &mut settings.follow_apps, "Switch when a listed app is running");
-    });
-    ui.add_space(10.0);
-
-    let copies: Vec<(String, Profile)> =
-        list.iter().map(|p| (unique_name(list, &format!("{} copy", p.name)), p.clone())).collect();
+    let mut action = ui
+        .horizontal(|ui| {
+            if main_button(ui, "New profile").clicked() {
+                Some(Action::Add(Profile::new(unique_name(list, "New profile"))))
+            } else if button(ui, "Import").clicked() {
+                Some(Action::FileDialog(FileDialog::Import))
+            } else {
+                None
+            }
+        })
+        .inner;
+    let copies: Vec<_> = list
+        .iter()
+        .map(|p| unique_name(list, &format!("{} copy", p.name)))
+        .collect();
     let count = list.len();
-    for (i, p) in list.iter_mut().enumerate() {
-        let on = i == current;
-        egui::Frame::new()
-            .fill(if on { ACCENT_TINT } else { WELL })
-            .stroke(egui::Stroke::new(1.0, if on { ACCENT } else { LINE }))
-            .corner_radius(RADIUS)
-            .inner_margin(egui::Margin::symmetric(12, 8))
-            .show(ui, |ui| {
-                ui.push_id(i, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        let editing = matches!(&s.rename, Some((n, _)) if *n == i);
-                        if editing {
-                            let (_, text) = s.rename.as_mut().expect("checked above");
-                            let r = ui.add(egui::TextEdit::singleline(text).desired_width(200.0));
-                            if r.lost_focus() {
-                                let (_, text) = s.rename.take().expect("checked above");
-                                if !ui.input(|i| i.key_pressed(egui::Key::Escape)) && text.trim() != p.name {
-                                    act = Some(Action::Rename(i, text));
-                                }
-                            } else {
-                                r.request_focus();
-                            }
-                        } else {
-                            ui.label(title(&p.name));
-                            ui.label(soft(match p.devices.len() {
-                                0 => "Changes nothing yet".to_string(),
-                                1 => "1 device".into(),
-                                n => format!("{n} devices"),
-                            }));
-                        }
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if s.confirm_delete == Some(i) {
-                                if ui.button("Keep").clicked() {
-                                    s.confirm_delete = None;
-                                }
-                                let text = egui::RichText::new("Delete").color(egui::Color32::WHITE);
-                                if ui.add(egui::Button::new(text).fill(BAD)).clicked() {
-                                    s.confirm_delete = None;
-                                    act = Some(Action::Delete(i));
-                                }
-                                ui.colored_label(BAD, format!("Delete \"{}\" for good?", p.name));
-                                return;
-                            }
-                            if ui.add_enabled(count > 1, egui::Button::new("Delete")).clicked() {
-                                s.confirm_delete = Some(i);
-                            }
-                            if ui.button("Export…").clicked() {
-                                act = Some(Action::FileDialog(FileDialog::Export(p.clone())));
-                            }
-                            if ui.button("Duplicate").clicked() {
-                                let (name, mut copy) = copies[i].clone();
-                                copy.name = name;
-                                copy.apps.clear();
-                                act = Some(Action::Add(copy));
-                            }
-                            if ui.button("Rename").clicked() {
-                                s.rename = Some((i, p.name.clone()));
-                            }
-                            if on {
-                                ui.label(egui::RichText::new("In use").color(ACCENT));
-                            } else if ui.button("Use").clicked() {
-                                act = Some(Action::Use(i));
-                            }
-                        });
-                    });
-                    apps(ui, p, running, &mut s.new_app);
-                });
-            });
+    for (index, profile) in list.iter_mut().enumerate() {
+        let result = ui
+            .push_id(egui::IdSalt::new(&profile.name), |ui| {
+                let action = profile_row(ui, state, profile, index, index == current, count, &copies[index]);
+                profile_apps(ui, state, profile, running);
+                action
+            })
+            .inner;
+        action = result.or(action);
     }
-    ui.add_space(8.0);
-    ui.label(soft(format!("Profiles are plain text files in {}", store.dir().join("profiles").display())).small());
-    act
+    ui.label(
+        egui::RichText::new(format!(
+            "Profile files are in {}.",
+            store.dir().join("profiles").display()
+        ))
+        .weak()
+        .small(),
+    );
+    action
 }
 
-fn apps(ui: &mut Ui, p: &mut Profile, running: &[String], typed: &mut String) {
-    ui.horizontal_wrapped(|ui| {
-        ui.label(soft("Apps"));
-        let mut remove = None;
-        for (i, a) in p.apps.iter().enumerate() {
-            ui.push_id(i, |ui| {
-                ui.label(a);
-                if icon_button(ui, Icon::Cross, "Remove app").clicked() {
-                    remove = Some(i);
-                }
-            });
+fn profile_row(
+    ui: &mut Ui, state: &mut ProfilesUi, profile: &Profile,
+    index: usize, in_use: bool, count: usize, copy_name: &str,
+) -> Option<Action> {
+    let mut action = None;
+    full_row(ui, &profile.name, |ui| {
+        let status = match (in_use, profile.devices.len()) {
+            (true, _) => "In use".into(),
+            (false, 1) => "1 device".into(),
+            (false, count) => format!("{count} devices"),
+        };
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(&profile.name);
+            ui.label(egui::RichText::new(status).weak());
+        });
+        if state.confirm_delete.as_ref() == Some(&profile.name) {
+            action = confirm(ui, state, profile, index);
+        } else if state
+            .rename
+            .as_ref()
+            .is_some_and(|edit| edit.profile == profile.name)
+        {
+            action = rename(ui, state, profile, index);
+        } else {
+            action = actions(ui, state, profile, index, count, in_use, copy_name);
         }
-        if let Some(i) = remove {
-            p.apps.remove(i);
-        }
-        let add = icon_button(ui, Icon::Plus, "Add an app");
-        egui::Popup::menu(&add)
-            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-            .show(|ui| {
-                ui.set_width(250.0);
-                let hint = egui::TextEdit::singleline(typed).hint_text("Program name, e.g. game.exe");
-                let r = ui.add(hint);
-                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                let mut pick = (enter && !typed.trim().is_empty()).then(|| typed.trim().to_string());
-                ui.label(soft("Running now").small());
-                let filter = typed.trim().to_lowercase();
-                egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
-                    for name in running.iter().filter(|n| n.contains(&filter)) {
-                        let b = egui::Button::selectable(false, name).min_size(egui::vec2(230.0, 26.0));
-                        if ui.add(b).clicked() {
-                            pick = Some(name.clone());
-                        }
-                    }
-                });
-                if let Some(name) = pick {
-                    if !p.apps.contains(&name) {
-                        p.apps.push(name);
-                    }
-                    typed.clear();
-                    ui.close();
-                }
-            });
     });
+    action
+}
+
+fn actions(
+    ui: &mut Ui,
+    state: &mut ProfilesUi,
+    profile: &Profile,
+    index: usize,
+    count: usize,
+    in_use: bool,
+    copy_name: &str,
+) -> Option<Action> {
+    ui.horizontal_wrapped(|ui| {
+        if !in_use && button(ui, "Use").clicked() {
+            return Some(Action::Use(index));
+        }
+        if button(ui, "Rename").clicked() {
+            state.rename = Some(Rename {
+                profile: profile.name.clone(),
+                value: profile.name.clone(),
+                focus: true,
+            });
+        }
+        if button(ui, "Duplicate").clicked() {
+            let mut copy = profile.clone();
+            copy.name = copy_name.into();
+            copy.apps.clear();
+            return Some(Action::Add(copy));
+        }
+        if button(ui, "Export").clicked() {
+            return Some(Action::FileDialog(FileDialog::Export(profile.clone())));
+        }
+        let delete = ui
+            .add_enabled_ui(count > 1, |ui| dangerous_button(ui, "Delete"))
+            .inner;
+        if count == 1 {
+            ui.label(
+                egui::RichText::new("Keep at least one profile.")
+                    .weak()
+                    .small(),
+            );
+        }
+        if delete.clicked() {
+            state.confirm_delete = Some(profile.name.clone());
+        }
+        None
+    })
+    .inner
+}
+
+fn confirm(ui: &mut Ui, state: &mut ProfilesUi, profile: &Profile, index: usize) -> Option<Action> {
+    ui.label(format!("Delete \"{}\" for good?", profile.name));
+    ui.horizontal(|ui| {
+        if button(ui, "Keep").clicked() {
+            state.confirm_delete = None;
+        }
+        if dangerous_button(ui, "Delete").clicked() {
+            state.confirm_delete = None;
+            return Some(Action::Delete(index));
+        }
+        None
+    })
+    .inner
+}
+
+fn rename(ui: &mut Ui, state: &mut ProfilesUi, profile: &Profile, index: usize) -> Option<Action> {
+    let edit = state.rename.as_mut()?;
+    let field = ui.add(egui::TextEdit::singleline(&mut edit.value).hint_text("Profile name"));
+    if std::mem::take(&mut edit.focus) {
+        field.request_focus();
+    }
+    ui.ctx()
+        .accesskit_node_builder(field.id, |node| node.set_label("Profile name"));
+    let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    let save = button(ui, "Save name").clicked() || enter;
+    let cancel = button(ui, "Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape));
+    if save || cancel {
+        let edit = state.rename.take()?;
+        return (save && !cancel && edit.value.trim() != profile.name)
+            .then_some(Action::Rename(index, edit.value));
+    }
+    None
+}
+
+fn profile_apps(ui: &mut Ui, state: &mut ProfilesUi, p: &mut Profile, running: &[String]) {
+    let mut open = state.open_apps.contains(&p.name);
+    let title = format!("Apps for {} ({})", p.name, p.apps.len());
+    expander(ui, &title, None, &mut open, |ui| {
+        remove_apps(ui, p);
+        add_apps(ui, p, running, &mut state.new_app);
+    });
+    if open {
+        state.open_apps.insert(p.name.clone());
+    } else {
+        state.open_apps.remove(&p.name);
+    }
+}
+
+fn remove_apps(ui: &mut Ui, p: &mut Profile) {
+    let mut remove = None;
+    for (index, name) in p.apps.iter().enumerate() {
+        ui.horizontal(|ui| {
+            ui.label(name);
+            if icon_button(ui, Icon::Cross, &format!("Remove {name}")).clicked() {
+                remove = Some(index);
+            }
+        });
+    }
+    if let Some(index) = remove {
+        p.apps.remove(index);
+    }
+}
+
+fn add_apps(ui: &mut Ui, p: &mut Profile, running: &[String], typed: &mut String) {
+    let field = ui.add(egui::TextEdit::singleline(typed).hint_text("Program name, e.g. game.exe"));
+    ui.ctx()
+        .accesskit_node_builder(field.id, |node| node.set_label("Program name"));
+    let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    let add = ui
+        .add_enabled_ui(!typed.trim().is_empty(), |ui| button(ui, "Add app"))
+        .inner
+        .clicked();
+    let filter = typed.trim().to_lowercase();
+    let mut pick = ((enter || add) && !filter.is_empty()).then(|| typed.trim().to_owned());
+    ui.label("Running now");
+    egui::ScrollArea::vertical()
+        .id_salt("running apps")
+        .max_height(180.0)
+        .show(ui, |ui| {
+            for name in running.iter().filter(|name| name.contains(&filter)) {
+                if button(ui, name).clicked() {
+                    pick = Some(name.clone());
+                }
+            }
+        });
+    if let Some(name) = pick {
+        if !p.apps.contains(&name) {
+            p.apps.push(name);
+        }
+        typed.clear();
+    }
 }

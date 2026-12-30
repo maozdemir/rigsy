@@ -2,12 +2,14 @@ use eframe::egui;
 use egui::{Color32, Response, Stroke, StrokeKind, Ui};
 
 mod controls;
+mod edit;
 mod feedback;
 mod navigation;
 mod rows;
 mod scope;
 
 pub use controls::*;
+pub use edit::*;
 pub use feedback::*;
 pub use navigation::*;
 pub use rows::*;

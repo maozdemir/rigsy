@@ -187,17 +187,9 @@ pub fn drop_down<T: Copy + PartialEq>(
             .map_or("Choose", |(_, label)| *label)
     };
     let current = label_for(old);
-    let mut combo = egui::ComboBox::from_id_salt(name)
+    let mut combo = super::named_combo(name)
         .selected_text(current)
         .width(142.0)
-        .icon(|ui, rect, visuals, open| {
-            let icon = if open {
-                Icon::ChevronUp
-            } else {
-                Icon::ChevronDown
-            };
-            icon.paint(ui.painter(), rect.center(), visuals.fg_stroke.color);
-        })
         .show_ui(ui, |ui| {
             for &(value, label) in choices {
                 ui.selectable_value(selected, value, label);
@@ -246,6 +238,14 @@ pub struct SliderValue {
 }
 
 impl SliderValue {
+    pub(super) fn from_draft(draft: Option<i32>) -> Self {
+        Self { draft }
+    }
+
+    pub(super) fn draft(&self) -> Option<i32> {
+        self.draft
+    }
+
     pub fn update(
         &mut self,
         saved: i32,
@@ -266,88 +266,36 @@ pub fn slider(
     bounds: RangeInclusive<i32>,
     edit: &mut SliderValue,
 ) -> Option<i32> {
+    slider_step(ui, name, saved, bounds, edit, 1)
+}
+
+pub(super) fn slider_step(
+    ui: &mut Ui, name: &str, saved: i32, bounds: RangeInclusive<i32>,
+    edit: &mut SliderValue, step: i32,
+) -> Option<i32> {
     const FIELD: f32 = 68.0;
-    const HANDLE: f32 = 9.0;
-    const HEIGHT: f32 = 32.0;
     let mut candidate = edit.draft.unwrap_or(saved);
     let gap = ui.spacing().item_spacing.x;
-    let width = (ui.available_width() - FIELD - gap - HANDLE).clamp(24.0, 180.0);
+    let width = (ui.available_width() - FIELD - gap - SLIDER_HANDLE).clamp(24.0, 180.0);
     ui.allocate_ui_with_layout(
-        vec2(width + HANDLE + gap + FIELD, HEIGHT),
+        vec2(width + SLIDER_HANDLE + gap + FIELD, SLIDER_HEIGHT),
         Layout::left_to_right(Align::Center),
         |ui| {
-            // Keep egui's pointer, keyboard and accessibility handling and paint the
-            // rail and marker here. The native rectangle sets the marker's travel.
-            let rail = ui
-                .scope(|ui| {
-                    ui.spacing_mut().slider_width = width;
-                    ui.spacing_mut().interact_size.y = HEIGHT;
-                    let visuals = ui.visuals_mut();
-                    for widget in [
-                        &mut visuals.widgets.inactive,
-                        &mut visuals.widgets.hovered,
-                        &mut visuals.widgets.active,
-                        &mut visuals.widgets.noninteractive,
-                    ] {
-                        widget.bg_fill = Color32::TRANSPARENT;
-                        widget.bg_stroke = Stroke::NONE;
-                        widget.fg_stroke = Stroke::NONE;
-                    }
-                    ui.add(
-                        egui::Slider::new(&mut candidate, bounds.clone())
-                            .trailing_fill(false)
-                            .show_value(false)
-                            .handle_shape(egui::style::HandleShape::Rect {
-                                aspect_ratio: HANDLE / (HEIGHT / 2.5),
-                            }),
-                    )
-                })
-                .inner;
+            let rail = native_rail(ui, width, &mut candidate, bounds.clone(), step);
             ui.ctx()
                 .accesskit_node_builder(rail.id, |node| node.set_label(name));
-            ui.add_space(HANDLE);
+            ui.add_space(SLIDER_HANDLE);
             // The visible field uses a fixed slot, including while the number is being edited.
             let field = ui.add_sized(
-                [FIELD, HEIGHT],
+                [FIELD, SLIDER_HEIGHT],
                 egui::DragValue::new(&mut candidate)
                     .range(bounds.clone())
+                    .speed(f64::from(step))
                     .update_while_editing(false),
             );
             ui.ctx()
                 .accesskit_node_builder(field.id, |node| node.set_label(format!("{name} value")));
-            let p = Palette::of(ui);
-            let current = state(&rail);
-            let (neutral, accent) = if current == State::Disabled {
-                (p.disabled_line, p.disabled_ink)
-            } else {
-                (p.control_line, p.accent)
-            };
-            let fraction = egui::remap_clamp(
-                candidate as f64,
-                f64::from(*bounds.start())..=f64::from(*bounds.end()),
-                0.0..=1.0,
-            ) as f32;
-            let y = rail.rect.center().y;
-            let track = Rect::from_center_size(rail.rect.center(), vec2(width, 4.0));
-            let center = pos2(
-                egui::lerp((track.left() + HANDLE)..=(track.right() - HANDLE), fraction),
-                y,
-            );
-            ui.painter().rect_filled(track, 2, neutral);
-            ui.painter().rect_filled(
-                Rect::from_min_max(track.min, pos2(center.x, track.bottom())),
-                2,
-                accent,
-            );
-            let fill = ui.visuals().text_edit_bg_color.unwrap_or(p.row);
-            ui.painter()
-                .circle(center, HANDLE - 0.5, fill, Stroke::new(1.0, neutral));
-            let dot = match current {
-                State::Hover => 5.0,
-                State::Pressed => 3.0,
-                _ => 4.0,
-            };
-            ui.painter().circle_filled(center, dot, accent);
+            paint_slider(ui, &rail, width, candidate, &bounds);
             focus(ui, &rail);
             focus(ui, &field);
             let held = rail.is_pointer_button_down_on() || field.dragged();
@@ -355,4 +303,72 @@ pub fn slider(
         },
     )
     .inner
+}
+
+const SLIDER_HANDLE: f32 = 9.0;
+const SLIDER_HEIGHT: f32 = 32.0;
+
+fn native_rail(
+    ui: &mut Ui, width: f32, candidate: &mut i32, bounds: RangeInclusive<i32>, step: i32,
+) -> Response {
+    ui.scope(|ui| {
+        ui.spacing_mut().slider_width = width;
+        ui.spacing_mut().interact_size.y = SLIDER_HEIGHT;
+        let visuals = ui.visuals_mut();
+        for widget in [
+            &mut visuals.widgets.inactive,
+            &mut visuals.widgets.hovered,
+            &mut visuals.widgets.active,
+            &mut visuals.widgets.noninteractive,
+        ] {
+            widget.bg_fill = Color32::TRANSPARENT;
+            widget.bg_stroke = Stroke::NONE;
+            widget.fg_stroke = Stroke::NONE;
+        }
+        ui.add(
+            egui::Slider::new(candidate, bounds)
+                .trailing_fill(false)
+                .step_by(f64::from(step))
+                .show_value(false)
+                .handle_shape(egui::style::HandleShape::Rect {
+                    aspect_ratio: SLIDER_HANDLE / (SLIDER_HEIGHT / 2.5),
+                }),
+        )
+    }).inner
+}
+
+fn paint_slider(ui: &Ui, rail: &Response, width: f32, candidate: i32, bounds: &RangeInclusive<i32>) {
+    let p = Palette::of(ui);
+    let current = state(rail);
+    let (neutral, accent) = if current == State::Disabled {
+        (p.disabled_line, p.disabled_ink)
+    } else {
+        (p.control_line, p.accent)
+    };
+    let fraction = egui::remap_clamp(
+        candidate as f64,
+        f64::from(*bounds.start())..=f64::from(*bounds.end()),
+        0.0..=1.0,
+    ) as f32;
+    let y = rail.rect.center().y;
+    let track = Rect::from_center_size(rail.rect.center(), vec2(width, 4.0));
+    let center = pos2(
+        egui::lerp((track.left() + SLIDER_HANDLE)..=(track.right() - SLIDER_HANDLE), fraction),
+        y,
+    );
+    ui.painter().rect_filled(track, 2, neutral);
+    ui.painter().rect_filled(
+        Rect::from_min_max(track.min, pos2(center.x, track.bottom())),
+        2,
+        accent,
+    );
+    let fill = ui.visuals().text_edit_bg_color.unwrap_or(p.row);
+    ui.painter()
+        .circle(center, SLIDER_HANDLE - 0.5, fill, Stroke::new(1.0, neutral));
+    let dot = match current {
+        State::Hover => 5.0,
+        State::Pressed => 3.0,
+        _ => 4.0,
+    };
+    ui.painter().circle_filled(center, dot, accent);
 }

@@ -63,24 +63,52 @@ impl<'a> Row<'a> {
 }
 
 pub fn setting_row<R>(ui: &mut Ui, row: Row<'_>, control: impl FnOnce(&mut Ui) -> R) -> R {
-    render_setting(ui, row, None, control).0
+    setting_content(ui, row, None, |ui, row| labelled_control(ui, row, control))
 }
 
+pub fn full_row<R>(ui: &mut Ui, name: &str, contents: impl FnOnce(&mut Ui) -> R) -> R {
+    setting_content(ui, Row::new(name), None, |ui, _| {
+        ui.set_width(ui.available_width());
+        contents(ui)
+    })
+}
+
+pub fn tab_list<T: Copy + PartialEq>(ui: &mut Ui, name: &str, selected: &mut T, choices: &[(T, &str)]) {
+    ui.horizontal_wrapped(|ui| {
+        ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
+            node.set_role(egui::Role::TabList);
+            node.set_label(name);
+        });
+        for &(value, label) in choices {
+            let picked = *selected == value;
+            let response = ui.add(egui::Button::selectable(picked, label));
+            response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, picked, label));
+            focus(ui, &response);
+            if response.clicked() {
+                *selected = value;
+            }
+        }
+    });
+}
 pub fn own_setting_row<R>(
     ui: &mut Ui,
     row: Row<'_>,
     everywhere: &str,
     control: impl FnOnce(&mut Ui) -> R,
 ) -> (R, bool) {
-    render_setting(ui, row, Some(everywhere), control)
+    setting_content(ui, row, Some(everywhere), |ui, row| {
+        let contents = labelled_control(ui, row, control);
+        let reset = everywhere_line(ui, everywhere, row.disabled_reason.is_none());
+        (contents, reset)
+    })
 }
 
-fn render_setting<R>(
+pub(super) fn setting_content<R>(
     ui: &mut Ui,
     row: Row<'_>,
     everywhere: Option<&str>,
-    control: impl FnOnce(&mut Ui) -> R,
-) -> (R, bool) {
+    contents: impl FnOnce(&mut Ui, &Row<'_>) -> R,
+) -> R {
     let p = Palette::of(ui);
     let fill = if everywhere.is_some() {
         p.own_fill
@@ -94,9 +122,7 @@ fn render_setting<R>(
     let body = &mut frame.content_ui;
     let group = body.unique_id();
     body.visuals_mut().text_edit_bg_color = Some(fill);
-    let contents = labelled_control(body, &row, control);
-    let reset =
-        everywhere.is_some_and(|value| everywhere_line(body, value, row.disabled_reason.is_none()));
+    let contents = contents(body, &row);
     frame.end(ui);
     ui.ctx().accesskit_node_builder(group, |node| {
         node.set_role(egui::Role::Group);
@@ -108,7 +134,7 @@ fn render_setting<R>(
             node.set_disabled();
         }
     });
-    (contents, reset)
+    contents
 }
 
 /// The two columns share a measured height, including when the description wraps.
@@ -288,7 +314,6 @@ impl ChangedRow {
         available
     }
 
-    /// Always place this beside the control so the row keeps its dimensions when the hint expires.
     pub fn show(&mut self, ui: &mut Ui, row: Id, now: f64) -> bool {
         let previous = self.previous(row, now);
         if let Some((_, _, deadline)) = self.entry.as_ref().filter(|_| previous.is_some()) {
@@ -305,7 +330,7 @@ impl ChangedRow {
                     let was = format!("Was {value}");
                     ui.add_sized(
                         [70.0, 24.0],
-                        Label::new(RichText::new(&was).size(ty::SECONDARY)).truncate(),
+                        Label::new(RichText::new(&was).size(ty::SECONDARY)).extend(),
                     )
                     .on_hover_text(was);
                     clicked = button(ui, "Undo").clicked();

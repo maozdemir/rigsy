@@ -1,26 +1,44 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod audio;
-mod lighting;
+mod home;
 mod lifecycle;
+#[cfg(test)]
+mod lifecycle_tests;
+mod lighting;
 mod live_pointer;
+#[allow(
+    dead_code,
+    reason = "The device sections are adopting the shared controls separately."
+)]
 mod pictures;
 mod pointer;
 mod profiles;
+mod settings_page;
 mod sound;
+#[allow(
+    dead_code,
+    reason = "The device sections are adopting the shared controls separately."
+)]
 mod stage;
+#[cfg(any(windows, test))]
+mod startup;
+#[allow(
+    dead_code,
+    reason = "Legacy colours are still used by device sections."
+)]
 mod theme;
 mod ui;
 mod updates;
+#[allow(
+    dead_code,
+    reason = "The device sections are adopting the shared controls separately."
+)]
 mod widgets;
-#[cfg(any(windows, test))]
-mod startup;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
 mod windows_ui;
-#[cfg(test)]
-mod lifecycle_tests;
 
 use std::{
     collections::BTreeSet,
@@ -30,7 +48,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use eframe::egui::{self, pos2, vec2, Align2, Color32, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
+use eframe::egui::{self, vec2, Color32, Rect, Stroke, Ui, Vec2};
+use lighting::LightUi;
+use pointer::{MacroEdit, MacroUi};
+use profiles::{Action, ProfilesUi};
 use rigsy_core::{
     autoswitch::{self, Watcher},
     effects::{Effect, Lighting},
@@ -43,15 +64,10 @@ use rigsy_core::{
     updater::Verified,
     Rgb,
 };
-use lighting::LightUi;
-use pointer::{MacroEdit, MacroUi};
-use profiles::{Action, ProfilesUi};
 use stage::Stage;
-use theme::*;
 
 fn main() -> anyhow::Result<()> {
     let result = run();
-    // Started from the Start menu there is no console to show the reason in.
     #[cfg(windows)]
     if let Err(e) = &result {
         rfd::MessageDialog::new()
@@ -60,8 +76,7 @@ fn main() -> anyhow::Result<()> {
             .set_description(e.to_string())
             .show();
     }
-    // The app has been dropped. Its sound worker has stopped and restored
-    // Windows audio before we start the installer.
+    // The sound worker restores Windows audio before the installer starts.
     if let Some((verified, relaunch)) = result? {
         updates::install(verified, relaunch);
     }
@@ -73,10 +88,18 @@ fn run() -> anyhow::Result<Option<(Verified, bool)>> {
         ui::gallery::run(std::env::args().skip(2))?;
         return Ok(None);
     }
-    let Some(launch) = lifecycle::Launch::parse(std::env::args_os().skip(1))? else { return Ok(None) };
+    let Some(launch) = lifecycle::Launch::parse(std::env::args_os().skip(1))? else {
+        return Ok(None);
+    };
+    open_window(launch)
+}
+
+fn open_window(launch: lifecycle::Launch) -> anyhow::Result<Option<(Verified, bool)>> {
     #[cfg(windows)]
     let (instance, start_hidden) = if launch.integrates() {
-        let Some(instance) = windows::Instance::claim()? else { return Ok(None) };
+        let Some(instance) = windows::Instance::claim()? else {
+            return Ok(None);
+        };
         (Some(instance), launch.starts_in_tray())
     } else {
         (None, false)
@@ -85,28 +108,21 @@ fn run() -> anyhow::Result<Option<(Verified, bool)>> {
     // Demo edits stay out of the real configuration unless asked for.
     let relaunch = config.is_none();
     let dir = Store::config_dir(config, demo)?;
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("Rigsy")
-            .with_app_id("rigsy")
-            .with_icon(icon())
-            .with_inner_size([1180.0, 800.0])
-            .with_min_inner_size([940.0, 640.0]),
-        ..Default::default()
-    };
     let pending_install = Arc::new(Mutex::new(None));
     let install_on_exit = pending_install.clone();
     eframe::run_native(
         "rigsy",
-        options,
+        window_options(),
         Box::new(move |cc| {
-            theme::install(&cc.egui_ctx);
             ui::install(&cc.egui_ctx);
-            cc.egui_ctx.set_theme(egui::ThemePreference::System);
             let app = App::new(
-                demo, dir, install_on_exit, &cc.egui_ctx,
+                demo,
+                dir,
+                install_on_exit,
+                &cc.egui_ctx,
                 #[cfg(windows)]
-                instance.map(|instance| windows::Desktop::new(instance, start_hidden, &cc.egui_ctx)),
+                instance
+                    .map(|instance| windows::Desktop::new(instance, start_hidden, &cc.egui_ctx)),
             );
             #[cfg(windows)]
             let app = windows::WindowApp::new(app);
@@ -116,6 +132,18 @@ fn run() -> anyhow::Result<Option<(Verified, bool)>> {
     .map_err(|e| anyhow::anyhow!("could not open a window: {e}"))?;
     let verified = pending_install.lock().unwrap().take();
     Ok(verified.map(|file| (file, relaunch)))
+}
+
+fn window_options() -> eframe::NativeOptions {
+    eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("Rigsy")
+            .with_app_id("rigsy")
+            .with_icon(icon())
+            .with_inner_size([1180.0, 800.0])
+            .with_min_inner_size([900.0, 600.0]),
+        ..Default::default()
+    }
 }
 
 /// Rigsy's mark: an R whose leg ends in a control knob. Positions are shares
@@ -148,7 +176,11 @@ fn mark(p: &egui::Painter, r: Rect, ink: Color32) {
     }
     p.line(body, line);
     p.line_segment(MARK_LEG.map(at), line);
-    p.circle_stroke(at(MARK_KNOB), s * MARK_KNOB_RADIUS, Stroke::new(s * MARK_KNOB_LINE, ink));
+    p.circle_stroke(
+        at(MARK_KNOB),
+        s * MARK_KNOB_RADIUS,
+        Stroke::new(s * MARK_KNOB_LINE, ink),
+    );
 }
 
 fn icon() -> egui::IconData {
@@ -163,7 +195,10 @@ fn icon() -> egui::IconData {
     let mut rgba = Vec::with_capacity(N * N * 4);
     for i in 0..N * N {
         let p = vec2((i % N) as f32 + 0.5, (i / N) as f32 + 0.5) / N as f32;
-        let tile = vec2(((p.x - 0.5).abs() - 0.29).max(0.0), ((p.y - 0.5).abs() - 0.29).max(0.0));
+        let tile = vec2(
+            ((p.x - 0.5).abs() - 0.29).max(0.0),
+            ((p.y - 0.5).abs() - 0.29).max(0.0),
+        );
         let line = body
             .windows(2)
             .map(|w| to_segment(p, w[0], w[1]))
@@ -171,13 +206,22 @@ fn icon() -> egui::IconData {
         let knob = ((p - MARK_KNOB).length() - MARK_KNOB_RADIUS).abs();
         // The knob's hole stays clear of the leg's round end.
         let hole = (p - MARK_KNOB).length() < MARK_KNOB_RADIUS - MARK_KNOB_LINE / 2.0;
-        let line = if hole { 0.0 } else { cover(line - MARK_LINE / 2.0) };
+        let line = if hole {
+            0.0
+        } else {
+            cover(line - MARK_LINE / 2.0)
+        };
         let ink = line.max(cover(knob - MARK_KNOB_LINE / 2.0));
-        let c = ACCENT.lerp_to_gamma(WELL, ink);
+        let palette = ui::palette::Palette::light();
+        let c = palette.accent.lerp_to_gamma(palette.on_accent, ink);
         let alpha = (cover(tile.length() - 0.21) * 255.0).round() as u8;
         rgba.extend([c.r(), c.g(), c.b(), alpha]);
     }
-    egui::IconData { rgba, width: N as u32, height: N as u32 }
+    egui::IconData {
+        rgba,
+        width: N as u32,
+        height: N as u32,
+    }
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
@@ -211,7 +255,11 @@ impl Tab {
             ]);
         }
         if d.model.has_audio() {
-            let label = if d.model.is_headset() { "Audio" } else { "Microphone" };
+            let label = if d.model.is_headset() {
+                "Audio"
+            } else {
+                "Microphone"
+            };
             t.push((Tab::Audio, label));
             if abilities(d.model.protocol).equalizer {
                 t.push((Tab::Equaliser, "Equaliser"));
@@ -221,9 +269,12 @@ impl Tab {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum View {
+    Home,
     Device,
     Profiles,
+    Settings,
 }
 
 /// Lists running programs every few seconds, off the interface thread.
@@ -235,12 +286,20 @@ struct Running {
 
 impl Running {
     fn ghub(&self) -> bool {
-        self.names.lock().unwrap().iter().any(|name| matches!(name.as_str(), "lghub.exe" | "lghub_agent.exe"))
+        self.names
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|name| matches!(name.as_str(), "lghub.exe" | "lghub_agent.exe"))
     }
 
     fn start() -> Self {
         let (interest, changes) = mpsc::channel();
-        let r = Running { names: Arc::default(), wanted: false, interest };
+        let r = Running {
+            names: Arc::default(),
+            wanted: false,
+            interest,
+        };
         let names = r.names.clone();
         thread::spawn(move || {
             let watcher = Watcher;
@@ -295,6 +354,9 @@ struct App {
     light: LightUi,
     macro_ui: MacroUi,
     profiles_ui: ProfilesUi,
+    updates: Option<updates::Updates>,
+    home_edits: ui::parts::RowEdit,
+    settings_edits: ui::parts::RowEdit,
     #[cfg(windows)]
     desktop: Option<windows::Desktop>,
     #[cfg(windows)]
@@ -314,10 +376,22 @@ fn seed_demo(p: &mut Profile) {
         p.devices.entry(id.into()).or_default().lighting = Some(Lighting::single(effect));
     };
     set("alloy-origins", "wave", &[]);
-    set("alloy-origins-60", "ripple", &[Rgb(255, 90, 0), Rgb(255, 0, 90), Rgb(60, 0, 160)]);
+    set(
+        "alloy-origins-60",
+        "ripple",
+        &[Rgb(255, 90, 0), Rgb(255, 0, 90), Rgb(60, 0, 160)],
+    );
     set("pulsefire-dart-wireless", "breathe", &[]);
-    set("pulsefire-surge", "wave", &[Rgb(0, 214, 170), Rgb(255, 200, 40)]);
-    set("quadcast-s", "gradient", &[Rgb(255, 60, 0), Rgb(255, 180, 60)]);
+    set(
+        "pulsefire-surge",
+        "wave",
+        &[Rgb(0, 214, 170), Rgb(255, 200, 40)],
+    );
+    set(
+        "quadcast-s",
+        "gradient",
+        &[Rgb(255, 60, 0), Rgb(255, 180, 60)],
+    );
 }
 
 mod app;

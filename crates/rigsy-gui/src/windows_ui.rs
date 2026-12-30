@@ -1,4 +1,4 @@
-use crate::{theme::soft, widgets::toggle, App};
+use crate::{ui::parts::*, App};
 use eframe::egui::{self, Ui};
 use rigsy_core::profile::OnClose;
 
@@ -8,32 +8,37 @@ impl App {
             return;
         };
         desktop.refresh_startup();
-        let mut enabled = desktop.startup.enabled();
-        let startup = ui
-            .add_enabled_ui(desktop.startup.available(), |ui| {
-                toggle(ui, &mut enabled, "Launch at startup")
-            })
-            .inner;
-        if desktop.startup.disabled_by_windows() {
-            ui.label(soft("Turned off in Windows settings"));
+        let enabled = desktop.startup.enabled();
+        let row = Row {
+            description: desktop
+                .startup
+                .disabled_by_windows()
+                .then_some("Turned off in Windows settings"),
+            disabled_reason: (!desktop.startup.available())
+                .then_some("Startup settings are unavailable."),
+            ..Row::new("Launch at startup")
+        };
+        let next = self.settings_edits.setting(
+            ui,
+            row,
+            enabled,
+            |ui, value| switch_value(ui, "Launch at startup", value),
+            on_off,
+        );
+        if next != enabled {
+            self.change_startup(next);
         }
-        if startup.changed() {
-            self.change_startup(enabled);
-        }
-        ui.horizontal(|ui| {
-            ui.label("When I press X");
-            egui::ComboBox::from_id_salt("on_close")
-                .selected_text(close_label(self.settings.on_close))
-                .show_ui(ui, |ui| {
-                    for choice in [OnClose::Ask, OnClose::Tray, OnClose::Quit] {
-                        ui.selectable_value(
-                            &mut self.settings.on_close,
-                            choice,
-                            close_label(choice),
-                        );
-                    }
-                });
-        });
+        let choices = [OnClose::Ask, OnClose::Tray, OnClose::Quit]
+            .map(|choice| (choice, close_label(choice)));
+        self.settings.on_close = self.settings_edits.setting(
+            ui,
+            Row::new("When you close the window"),
+            self.settings.on_close,
+            |ui, value| {
+                drop_down(ui, "When you close the window", value, &choices);
+            },
+            |value| close_label(*value).into(),
+        );
     }
 
     fn change_startup(&mut self, enabled: bool) {
@@ -46,21 +51,19 @@ impl App {
     }
 
     pub(super) fn startup_notice(&mut self, ui: &mut Ui) {
-        let Some(desktop) = &mut self.desktop else {
+        let Some(desktop) = self.desktop.as_mut().filter(|d| d.startup.notice) else {
             return;
         };
-        if !desktop.startup.notice {
-            return;
+        let result = info_bar(
+            ui,
+            Severity::Info,
+            "Rigsy now starts with Windows",
+            Some("Turn off"),
+        );
+        if result.dismissed {
+            desktop.startup.notice = false;
         }
-        let mut turn_off = false;
-        ui.horizontal_wrapped(|ui| {
-            ui.label(soft("Rigsy now starts with Windows"));
-            turn_off = ui.small_button("Turn off").clicked();
-            if ui.small_button("Dismiss").clicked() {
-                desktop.startup.notice = false;
-            }
-        });
-        if turn_off {
+        if result.action {
             self.change_startup(false);
         }
     }
@@ -69,29 +72,9 @@ impl App {
         let Some(desktop) = self.desktop.as_ref().filter(|desktop| desktop.asking) else {
             return;
         };
-        let tray_ready = desktop.tray_ready();
-        let mut answer = None;
-        let mut cancel = false;
-        let response = egui::Modal::new(egui::Id::unique("rigsy_keep_running")).show(ctx, |ui| {
-            ui.heading("Keep Rigsy running?");
-            ui.label(soft("You can change this in Settings."));
-            if !tray_ready {
-                ui.label("The tray icon is unavailable.");
-            }
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(tray_ready, egui::Button::new(close_label(OnClose::Tray)))
-                    .clicked()
-                {
-                    answer = Some(OnClose::Tray);
-                }
-                if ui.button("Quit").clicked() {
-                    answer = Some(OnClose::Quit);
-                }
-                cancel = ui.button("Cancel").clicked();
-            });
-        });
-        if let Some(answer) = answer {
+        let response = egui::Modal::new(egui::Id::unique("rigsy_keep_running"))
+            .show(ctx, |ui| close_prompt(ui, desktop.tray_ready()));
+        if let Some(answer) = response.inner.filter(|answer| *answer != OnClose::Ask) {
             let desktop = self
                 .desktop
                 .as_mut()
@@ -105,7 +88,7 @@ impl App {
             if answer == OnClose::Quit {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
-        } else if cancel || response.should_close() {
+        } else if response.inner.is_some() || response.should_close() {
             if let Some(desktop) = &mut self.desktop {
                 desktop.asking = false;
             }
@@ -113,10 +96,36 @@ impl App {
     }
 }
 
+fn close_prompt(ui: &mut Ui, tray_ready: bool) -> Option<OnClose> {
+    ui.heading("Keep Rigsy running when you close the window?");
+    ui.label("You can change this in Settings.");
+    if !tray_ready {
+        info_note(ui, Severity::Warning, "The tray icon is unavailable.");
+    }
+    ui.horizontal(|ui| {
+        let keep = ui
+            .add_enabled_ui(tray_ready, |ui| main_button(ui, "Keep in tray"))
+            .inner
+            .clicked();
+        let quit = button(ui, "Quit").clicked();
+        let cancel = button(ui, "Cancel").clicked();
+        if keep {
+            Some(OnClose::Tray)
+        } else if quit {
+            Some(OnClose::Quit)
+        } else if cancel {
+            Some(OnClose::Ask)
+        } else {
+            None
+        }
+    })
+    .inner
+}
+
 fn close_label(choice: OnClose) -> &'static str {
     match choice {
         OnClose::Ask => "Ask",
-        OnClose::Tray => "Keep running in the tray",
+        OnClose::Tray => "Keep in tray",
         OnClose::Quit => "Quit",
     }
 }

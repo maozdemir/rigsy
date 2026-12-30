@@ -55,6 +55,61 @@ pub struct NavItem<'a> {
     pub status: &'a str,
 }
 
+pub fn nav_entry(
+    ui: &mut Ui, selected: bool, name: &str, icon: Icon, status: &str, warning: bool,
+) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(
+        vec2(ui.available_width(), if status.is_empty() { 36.0 } else { 48.0 }),
+        Sense::click(),
+    );
+    paint_entry(ui, &response, &NavItem { name, icon, status }, selected, warning);
+    if selected {
+        let p = Palette::of(ui);
+        let mark = Rect::from_center_size(pos2(rect.left() + 3.5, rect.center().y), vec2(3.0, 16.0));
+        ui.painter().rect_filled(mark, 2, p.accent);
+    }
+    response.on_hover_text(if status.is_empty() { name.into() } else { format!("{name}\n{status}") })
+}
+
+pub fn nav_status(ui: &mut Ui, name: &str, icon: Icon, status: &str) {
+    let (_, response) = ui.allocate_exact_size(vec2(ui.available_width(), 48.0), Sense::hover());
+    paint_entry(ui, &response, &NavItem { name, icon, status }, false, false);
+    response.on_hover_text(format!("{name}\n{status}"));
+}
+
+fn paint_entry(ui: &Ui, response: &egui::Response, item: &NavItem<'_>, picked: bool, warning: bool) {
+    let p = Palette::of(ui);
+    let rect = response.rect;
+    let fill = match (picked, state(response)) {
+        (true, State::Pressed) => p.row_hover,
+        (true, State::Hover) => p.selected.lerp_to_gamma(p.row_hover, 0.45),
+        (true, _) | (_, State::Pressed) => p.selected,
+        (_, State::Hover) => p.row_hover,
+        _ => p.nav,
+    };
+    ui.painter().rect_filled(rect, 5, fill);
+    item.icon.paint(ui.painter(), pos2(rect.left() + 24.0, rect.center().y), p.ink);
+    let x = rect.left() + 42.0;
+    let painter = ui.painter().with_clip_rect(rect.shrink2(vec2(6.0, 0.0)));
+    let stacked = !item.status.is_empty() && rect.height() > 36.0;
+    let y = rect.center().y - if stacked { 9.0 } else { 0.0 };
+    let secondary = painter.layout_no_wrap(item.status.into(), FontId::proportional(ty::SECONDARY),
+        if warning { p.warn } else { p.ink_soft });
+    let right = if stacked || item.status.is_empty() { rect.right() } else { rect.right() - secondary.size().x - 16.0 };
+    painter.with_clip_rect(Rect::from_min_max(pos2(x, rect.top()), pos2(right.max(x), rect.bottom())))
+        .text(pos2(x, y), Align2::LEFT_CENTER, item.name, FontId::proportional(ty::BODY), p.ink);
+    let at = if stacked {
+        pos2(x, rect.center().y + 9.0 - secondary.size().y / 2.0)
+    } else {
+        pos2(rect.right() - secondary.size().x - 10.0, y - secondary.size().y / 2.0)
+    };
+    painter.galley(at, secondary, p.ink_soft);
+    let role = if response.sense.senses_click() { egui::Role::Tab } else { egui::Role::Status };
+    response.widget_info(|| egui::WidgetInfo::selected(role, response.enabled(), picked, item.name));
+    ui.ctx().accesskit_node_builder(response.id, |node| node.set_description(item.status));
+    focus(ui, response);
+}
+
 pub fn navigation(
     ui: &mut Ui,
     id: Id,
@@ -82,81 +137,9 @@ pub fn navigation(
                     ui.interact(rect, ui.make_persistent_id(index), Sense::click())
                 })
                 .collect();
-            for (index, response) in responses.iter().enumerate() {
-                if response.clicked() {
-                    *selected = index;
-                }
-                if response.has_focus() {
-                    let direction = ui.input_mut(|input| {
-                        if input.consume_key(Modifiers::NONE, Key::ArrowUp) {
-                            -1
-                        } else if input.consume_key(Modifiers::NONE, Key::ArrowDown) {
-                            1
-                        } else {
-                            0
-                        }
-                    });
-                    if direction != 0 {
-                        *selected =
-                            (index as isize + direction).rem_euclid(items.len() as isize) as usize;
-                        responses[*selected].request_focus();
-                    }
-                }
-            }
+            navigation_input(ui, &responses, selected);
             for (index, (item, response)) in items.iter().zip(&responses).enumerate() {
-                let rect = response.rect;
-                let picked = *selected == index;
-                let fill = match (picked, state(response)) {
-                    (true, State::Pressed) => p.row_hover,
-                    (true, State::Hover) => p.selected.lerp_to_gamma(p.row_hover, 0.45),
-                    (true, _) | (_, State::Pressed) => p.selected,
-                    (_, State::Hover) => p.row_hover,
-                    _ => p.nav,
-                };
-                ui.painter().rect_filled(rect, 5, fill);
-                item.icon.paint(
-                    ui.painter(),
-                    pos2(rect.left() + 24.0, rect.center().y),
-                    p.ink,
-                );
-                let secondary = ui.painter().layout_no_wrap(
-                    item.status.into(),
-                    FontId::proportional(ty::SECONDARY),
-                    p.ink_soft,
-                );
-                let label_rect = Rect::from_min_max(
-                    pos2(rect.left() + 42.0, rect.top()),
-                    pos2(
-                        (rect.right() - secondary.size().x - 18.0).max(rect.left() + 42.0),
-                        rect.bottom(),
-                    ),
-                );
-                ui.painter().with_clip_rect(label_rect).text(
-                    label_rect.left_center(),
-                    Align2::LEFT_CENTER,
-                    item.name,
-                    FontId::proportional(ty::BODY),
-                    p.ink,
-                );
-                ui.painter().galley(
-                    pos2(
-                        rect.right() - secondary.size().x - 10.0,
-                        rect.center().y - secondary.size().y / 2.0,
-                    ),
-                    secondary,
-                    p.ink_soft,
-                );
-                response.widget_info(|| {
-                    egui::WidgetInfo::selected(
-                        egui::Role::Tab,
-                        response.enabled(),
-                        picked,
-                        item.name,
-                    )
-                });
-                ui.ctx()
-                    .accesskit_node_builder(response.id, |node| node.set_description(item.status));
-                focus(ui, response);
+                paint_entry(ui, response, item, *selected == index, false);
             }
             let target = 18.0 + *selected as f32 * (36.0 + ui.spacing().item_spacing.y);
             let now = ui.input(|input| input.time);
@@ -168,4 +151,28 @@ pub fn navigation(
             ui.painter().rect_filled(mark, 2, p.accent);
         },
     );
+}
+
+fn navigation_input(ui: &Ui, responses: &[egui::Response], selected: &mut usize) {
+    for (index, response) in responses.iter().enumerate() {
+        if response.clicked() {
+            *selected = index;
+        }
+        if response.has_focus() {
+            let direction = ui.input_mut(|input| {
+                if input.consume_key(Modifiers::NONE, Key::ArrowUp) {
+                    -1
+                } else if input.consume_key(Modifiers::NONE, Key::ArrowDown) {
+                    1
+                } else {
+                    0
+                }
+            });
+            if direction != 0 {
+                *selected =
+                    (index as isize + direction).rem_euclid(responses.len() as isize) as usize;
+                responses[*selected].request_focus();
+            }
+        }
+    }
 }

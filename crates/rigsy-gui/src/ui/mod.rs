@@ -11,6 +11,8 @@ pub mod palette;
 pub mod parts;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod page_tests;
 #[path = "type.rs"]
 pub mod typography;
 
