@@ -6,6 +6,12 @@
 //! * [`profile`] is what gets saved to disk.
 //! * [`manager`] ties them together with one worker thread per device.
 
+// The interface macro uses this absolute path for the windows crate's core re-export.
+#[cfg(windows)]
+extern crate self as windows_core;
+#[cfg(windows)]
+use windows::core::{Interface, IUnknown, IUnknownImpl, RuntimeName, GUID};
+
 pub mod autoswitch;
 pub mod catalog;
 pub mod color;

@@ -269,7 +269,7 @@ fn start_and_device_commands_get_the_long_reply_timeout() {
         );
         assert_eq!(
             *timeout,
-            Duration::from_secs(if long { 15 } else { 2 }),
+            Duration::from_secs(if long { 30 } else { 2 }),
             "{request:?}"
         );
     }

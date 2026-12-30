@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, fs};
 
 use super::*;
 use crate::profile::{eq_active, MicCleanup};
@@ -12,6 +12,11 @@ const HEADSET_POLL: Duration = Duration::from_secs(3);
 const OWNERSHIP_POLL: Duration = Duration::from_secs(5);
 const HEALTHY: Duration = Duration::from_secs(60);
 const STOP_DELAY: Duration = Duration::from_secs(1);
+/// Choosing the headset has taken 14 s on a real PC.
+pub(super) const DEVICE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Stopping has taken 1.9 s; cutting it short leaves Windows on a silent output.
+const STOP_TIMEOUT: Duration = Duration::from_secs(5);
+const OUTPUT_WARNING: &str = "Choose your headset in Windows sound settings.";
 
 pub(super) struct Worker<L> {
     launcher: L,
@@ -28,6 +33,7 @@ pub(super) struct Worker<L> {
     check_at: Option<Instant>,
     stop_at: Option<Instant>,
     ownership_at: Option<Instant>,
+    restore_at: Option<Instant>,
     healthy_since: Option<Instant>,
     restarts: usize,
 }
@@ -42,7 +48,7 @@ impl<L: Launcher> Worker<L> {
             Ok(()) => State::Off,
             Err(why) => State::Unavailable(why.into()),
         };
-        Self {
+        let mut worker = Self {
             launcher,
             shutdown,
             clock: Box::new(clock),
@@ -56,9 +62,12 @@ impl<L: Launcher> Worker<L> {
             check_at: None,
             stop_at: None,
             ownership_at: None,
+            restore_at: None,
             healthy_since: None,
             restarts: 0,
-        }
+        };
+        worker.recover_output();
+        worker
     }
 
     pub(super) fn run(&mut self, prefs: &mpsc::Receiver<SoundPrefs>) {
@@ -70,6 +79,7 @@ impl<L: Launcher> Worker<L> {
                 .into_iter()
                 .chain(self.stop_at)
                 .chain(self.ownership_at)
+                .chain(self.restore_at)
                 .min()
                 .map_or(Duration::from_secs(3600), |at| {
                     at.saturating_duration_since(now)
@@ -176,6 +186,10 @@ impl<L: Launcher> Worker<L> {
     }
 
     fn start_inner(&mut self) -> Result<Option<String>, String> {
+        if !self.recover_output() {
+            self.state(State::InUse, Some(OWNERSHIP_POLL));
+            return Ok(None);
+        }
         self.endpoints = self.launcher.endpoints()?;
         self.status.spatial_output = Some(self.endpoints.spatial);
         let Some(output) = self.endpoints.output.clone() else {
@@ -187,6 +201,10 @@ impl<L: Launcher> Worker<L> {
             return Ok(None);
         }
         self.state(State::Starting, None);
+        check_shutdown(&self.shutdown).map_err(|e| e.to_string())?;
+        if let Some(path) = self.launcher.output_journal() {
+            output::remember(&path, self.launcher.output_audio()?)?;
+        }
         check_shutdown(&self.shutdown).map_err(|e| e.to_string())?;
         let mut child = self.launcher.launch()?;
         let result = child.connect(&self.shutdown);
@@ -227,7 +245,7 @@ impl<L: Launcher> Worker<L> {
             | Request::PlaybackMode
             | Request::Output(_)
             | Request::ChatOutput(_)
-            | Request::Input(_) => Duration::from_secs(15),
+            | Request::Input(_) => DEVICE_TIMEOUT,
             _ => TIMEOUT,
         };
         check_child(&self.shutdown, &mut self.child).map_err(|e| e.to_string())?;
@@ -311,7 +329,7 @@ impl<L: Launcher> Worker<L> {
             let timeout = if shutting_down {
                 Duration::from_millis(500)
             } else {
-                TIMEOUT
+                STOP_TIMEOUT
             };
             let mut check = || {
                 if shutting_down {
@@ -331,12 +349,42 @@ impl<L: Launcher> Worker<L> {
         if let Some(mut child) = self.child.take() {
             child.finish(&self.shutdown);
         }
+        self.recover_output();
         self.settings.clear();
         self.status.rejected_settings.clear();
         self.status.mic_waiting = false;
         self.healthy_since = None;
         self.stop_at = None;
         self.ownership_at = None;
+        self.publish();
+    }
+
+    // Keep the journal while an engine might still own the Windows defaults.
+    fn recover_output(&mut self) -> bool {
+        self.restore_at = None;
+        let Some(path) = self.launcher.output_journal() else {
+            return true;
+        };
+        match path.try_exists() {
+            Ok(false) => return true,
+            Ok(true) => {}
+            Err(_) => {
+                self.status.output_warning = Some(OUTPUT_WARNING);
+                return true;
+            }
+        }
+        if !matches!(self.launcher.in_use(), Ok(false)) {
+            self.restore_at = Some((self.clock)() + OWNERSHIP_POLL);
+            return false;
+        }
+        let restored = self
+            .launcher
+            .output_audio()
+            .is_ok_and(|audio| output::restore(&path, audio));
+        let removed = fs::remove_file(path).is_ok();
+        self.status.output_warning = (!(restored && removed)).then_some(OUTPUT_WARNING);
+        self.publish();
+        true
     }
 
     fn failed(&mut self, reason: String) {
@@ -373,6 +421,9 @@ impl<L: Launcher> Worker<L> {
             return;
         }
         let now = (self.clock)();
+        if self.restore_at.is_some_and(|at| now >= at) {
+            self.recover_output();
+        }
         if self.stop_at.is_some_and(|at| now >= at) {
             self.stop();
             self.restarts = 0;

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use windows::{
-    core::{Result, PWSTR},
+    core::{Interface, Result as WinResult, HSTRING, PWSTR},
     Win32::{
         Devices::{
             DeviceAndDriverInstallation::{
@@ -10,10 +10,11 @@ use windows::{
             },
             FunctionDiscovery::{PKEY_Device_FriendlyName, PKEY_Device_InstanceId},
         },
-        Foundation::PROPERTYKEY,
+        Foundation::{ERROR_NOT_FOUND, PROPERTYKEY},
         Media::Audio::{
-            eCapture, eRender, EDataFlow, IDeviceTopology, IMMDevice, IMMDeviceEnumerator,
-            MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
+            eCapture, eCommunications, eConsole, eMultimedia, eRender, EDataFlow, ERole,
+            IDeviceTopology, IMMDevice, IMMDeviceEnumerator, IMMEndpoint, MMDeviceEnumerator,
+            DEVICE_STATE_ACTIVE,
         },
         System::Com::{
             CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize,
@@ -24,11 +25,16 @@ use windows::{
     },
 };
 
-use super::Endpoints;
+use super::{
+    output::{is_virtual, Output, ROLE_COUNT},
+    policy_config, Endpoints, OutputAudio,
+};
 
 const SPATIAL: &str = "NGENUITY - 8 Channel Spatial";
+const ROLES: [ERole; ROLE_COUNT] = [eConsole, eMultimedia, eCommunications];
 
 struct Endpoint {
+    id: Option<String>,
     name: String,
     usb: Option<(u16, u16)>,
 }
@@ -51,7 +57,7 @@ pub(super) struct Discovery {
 }
 
 impl Discovery {
-    pub(super) fn new() -> Result<Self> {
+    pub(super) fn new() -> WinResult<Self> {
         unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()? };
         let apartment = Apartment;
         Ok(Self {
@@ -61,7 +67,7 @@ impl Discovery {
         })
     }
 
-    pub(super) fn discover(&mut self) -> Result<Endpoints> {
+    pub(super) fn discover(&mut self) -> WinResult<Endpoints> {
         let render = active(&self.enumerator, eRender, &mut self.usb_ids)?;
         let capture = active(&self.enumerator, eCapture, &mut self.usb_ids)?;
         Ok(Endpoints {
@@ -71,9 +77,53 @@ impl Discovery {
                         .strip_prefix(SPATIAL)
                         .is_some_and(|s| s.starts_with(" ("))
             }),
-            output: cloud(render),
-            input: cloud(capture),
+            output: headset_render(&render).map(|e| e.name.clone()),
+            input: cloud(capture.iter()).map(|e| e.name.clone()),
         })
+    }
+}
+
+impl OutputAudio for Discovery {
+    fn default_output(&self, role: usize) -> Result<Option<Output>, String> {
+        // SAFETY: The enumerator and returned device belong to this COM apartment.
+        unsafe {
+            let dev = match self.enumerator.GetDefaultAudioEndpoint(eRender, ROLES[role]) {
+                Ok(dev) => dev,
+                Err(e) if e.code() == ERROR_NOT_FOUND.to_hresult() => return Ok(None),
+                Err(e) => return Err(e.to_string()),
+            };
+            let id = owned_string(dev.GetId().map_err(|e| e.to_string())?)
+                .ok_or("Windows did not report the default output ID.")?;
+            let store = dev.OpenPropertyStore(STGM_READ).map_err(|e| e.to_string())?;
+            let name = property(&store, &PKEY_Device_FriendlyName)
+                .ok_or("Windows did not report the default output name.")?;
+            Ok(Some(Output { id, name }))
+        }
+    }
+
+    fn headset_output(&mut self) -> Result<Option<String>, String> {
+        let render = active(&self.enumerator, eRender, &mut self.usb_ids)
+            .map_err(|e| e.to_string())?;
+        Ok(headset_render(&render).and_then(|e| e.id.clone()))
+    }
+
+    fn active_output(&self, id: &str) -> Result<bool, String> {
+        // SAFETY: The endpoint ID lives through GetDevice, and the returned COM
+        // interfaces are only used in the discovery worker's apartment.
+        unsafe {
+            let dev = match self.enumerator.GetDevice(&HSTRING::from(id)) {
+                Ok(dev) => dev,
+                Err(e) if e.code() == ERROR_NOT_FOUND.to_hresult() => return Ok(false),
+                Err(e) => return Err(e.to_string()),
+            };
+            let endpoint: IMMEndpoint = dev.cast().map_err(|e| e.to_string())?;
+            Ok(endpoint.GetDataFlow().map_err(|e| e.to_string())? == eRender
+                && dev.GetState().map_err(|e| e.to_string())? == DEVICE_STATE_ACTIVE)
+        }
+    }
+
+    fn set_default_output(&self, role: usize, id: &str) -> Result<(), String> {
+        policy_config::set_default(id, ROLES[role]).map_err(|e| e.to_string())
     }
 }
 
@@ -81,7 +131,7 @@ fn active(
     en: &IMMDeviceEnumerator,
     flow: EDataFlow,
     usb_ids: &mut UsbIds,
-) -> Result<Vec<Endpoint>> {
+) -> WinResult<Vec<Endpoint>> {
     let list = unsafe { en.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE)? };
     let mut out = Vec::new();
     for index in 0..unsafe { list.GetCount()? } {
@@ -99,25 +149,28 @@ fn active(
                 .and_then(|id| ancestor_usb(&id))
                 .or_else(|| adapter_usb(&dev))
         };
-        let usb = match unsafe { dev.GetId() }.ok().and_then(owned_string) {
-            Some(id) => *usb_ids.entry(id).or_insert_with(resolve),
+        let id = unsafe { dev.GetId() }.ok().and_then(owned_string);
+        let usb = match &id {
+            Some(id) => *usb_ids.entry(id.clone()).or_insert_with(resolve),
             None => resolve(),
         };
-        out.push(Endpoint { name, usb });
+        out.push(Endpoint { id, name, usb });
     }
     Ok(out)
 }
 
-fn cloud(endpoints: Vec<Endpoint>) -> Option<String> {
+fn headset_render(endpoints: &[Endpoint]) -> Option<&Endpoint> {
+    cloud(endpoints.iter().filter(|e| !is_virtual(&e.name)))
+}
+
+fn cloud<'a>(mut endpoints: impl Iterator<Item = &'a Endpoint> + Clone) -> Option<&'a Endpoint> {
     endpoints
-        .iter()
+        .clone()
         .find(|e| matches!(e.usb, Some((0x03f0, 0x06be | 0x02cc))))
         .or_else(|| {
             endpoints
-                .iter()
                 .find(|e| e.usb.is_none() && e.name.to_ascii_lowercase().contains("cloud iii s"))
         })
-        .map(|e| e.name.clone())
 }
 
 fn property(store: &IPropertyStore, key: &PROPERTYKEY) -> Option<String> {

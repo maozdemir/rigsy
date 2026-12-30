@@ -79,6 +79,7 @@ struct Fake {
     shutdown_after: Option<(Request, Arc<AtomicBool>)>,
     timeouts: Vec<(Request, Duration)>,
     endpoints: Option<Endpoints>,
+    output: Option<output_restore::FakeAudio>,
 }
 
 type FakeLink = Arc<Mutex<Fake>>;
@@ -105,10 +106,19 @@ impl Launcher for FakeLink {
     fn launch(&mut self) -> Result<Box<dyn Child>, String> {
         let mut f = self.lock().unwrap();
         assert!(!f.owned);
+        if let Some(out) = &f.output {
+            assert!(out.path.is_file());
+        }
         f.events.push(Event::Launch);
         f.owned = true;
         f.crashed = false;
         Ok(Box::new(self.clone()))
+    }
+    fn output_journal(&self) -> Option<PathBuf> {
+        self.lock().unwrap().output.as_ref().map(|out| out.path.clone())
+    }
+    fn output_audio(&mut self) -> Result<&mut dyn OutputAudio, String> {
+        Ok(self)
     }
 }
 
@@ -141,6 +151,9 @@ impl Transport for FakeTransport {
         let mut fake = self.0.lock().unwrap();
         fake.events.push(Event::Call(req.clone()));
         fake.timeouts.push((req.clone(), wait.timeout));
+        if let (Request::Start, Some(out)) = (&req, &mut fake.output) {
+            out.switch_to_virtual();
+        }
         if let Some((after, shutdown)) = &fake.shutdown_after {
             if *after == req {
                 shutdown.store(true, Ordering::Release);
@@ -162,6 +175,7 @@ impl Transport for FakeTransport {
         })
     }
 }
+
 impl Drop for FakeTransport {
     fn drop(&mut self) {
         self.0.lock().unwrap().events.push(Event::Close);
@@ -377,3 +391,4 @@ fn rejected_setting_keeps_running_and_is_retried_only_if_changed() {
 }
 
 mod lifecycle;
+mod output_restore;

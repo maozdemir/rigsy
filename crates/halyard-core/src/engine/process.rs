@@ -36,7 +36,8 @@ use windows::{
 };
 
 use super::{
-    check_shutdown, endpoint, find, link::Link, Child, Endpoints, Launcher, Transport, POLL,
+    check_shutdown, endpoint, find, link::Link, Child, Endpoints, Launcher, OutputAudio, Transport,
+    POLL,
 };
 
 const REQ: std::ops::Range<u16> = 2245..2250;
@@ -62,6 +63,18 @@ impl Windows {
     pub(super) fn without_install() -> Self {
         Self { exe: None, discovery: None }
     }
+
+    fn discovery(&mut self) -> Result<&mut endpoint::Discovery, String> {
+        if self.discovery.is_none() {
+            self.discovery = Some(endpoint::Discovery::new()
+                .map_err(|e| format!("Can't list Windows audio devices. {e}"))?);
+        }
+        self.discovery.as_mut().ok_or_else(|| "Can't list Windows audio devices.".into())
+    }
+}
+
+fn engine_dir() -> Option<PathBuf> {
+    Some(directories::ProjectDirs::from("", "", "halyard")?.data_local_dir().join("engine"))
 }
 
 impl Launcher for Windows {
@@ -77,11 +90,15 @@ impl Launcher for Windows {
     }
 
     fn endpoints(&mut self) -> Result<Endpoints, String> {
-        let error = |e| format!("Can't list Windows audio devices. {e}");
-        if self.discovery.is_none() {
-            self.discovery = Some(endpoint::Discovery::new().map_err(error)?);
-        }
-        self.discovery.as_mut().unwrap().discover().map_err(error)
+        self.discovery()?.discover().map_err(|e| format!("Can't list Windows audio devices. {e}"))
+    }
+
+    fn output_journal(&self) -> Option<PathBuf> {
+        Some(engine_dir()?.join("output.toml"))
+    }
+
+    fn output_audio(&mut self) -> Result<&mut dyn OutputAudio, String> {
+        Ok(self.discovery()?)
     }
 
     fn launch(&mut self) -> Result<Box<dyn Child>, String> {
@@ -89,10 +106,7 @@ impl Launcher for Windows {
             .exe
             .as_ref()
             .ok_or("The installed sound engine was not found.")?;
-        let dir = directories::ProjectDirs::from("", "", "halyard")
-            .ok_or("Can't find Halyard's local data folder.")?
-            .data_local_dir()
-            .join("engine");
+        let dir = engine_dir().ok_or("Can't find Halyard's local data folder.")?;
         fs::create_dir_all(&dir)
             .map_err(|e| format!("Can't create the sound engine log folder. {e}"))?;
         let child = start(exe, "2245 2250 2251 2255", Some(&environment(&dir)))

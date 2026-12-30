@@ -100,8 +100,11 @@ Published messages start with the topic `0D 01 00`.
 
 The engine starts in microphone-only mode. Halyard enables playback and
 assigns the Windows friendly names of the physical headset output and, when
-needed, its microphone. Windows and individual apps control which virtual
-endpoints receive their audio.
+needed, its microphone.
+
+Windows switches its default output to **NGENUITY - 8 Channel Spatial** while
+the engine runs. Halyard switches it back afterwards. Set apps with their own
+output choice to use it too.
 
 Halyard sends the active profile's complete effective settings at startup,
 including neutral defaults for omitted fields. It refreshes endpoint names

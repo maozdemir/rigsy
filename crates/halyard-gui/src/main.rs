@@ -806,7 +806,12 @@ impl eframe::App for App {
         egui::Panel::top("bar")
             .show_separator_line(false)
             .frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::symmetric(22, 9)))
-            .show(ui, |ui| self.top_bar(ui));
+            .show(ui, |ui| {
+                self.top_bar(ui);
+                if let Some(warning) = self.sound.status().output_warning {
+                    ui.colored_label(WARN, warning);
+                }
+            });
         // The bar can switch or undo; everything after this is an edit.
         let before = match self.view {
             View::Device => vec![self.list[self.current].clone()],

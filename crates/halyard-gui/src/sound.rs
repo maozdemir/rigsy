@@ -44,16 +44,17 @@ pub fn show(ui: &mut Ui, config: &mut DeviceConfig, device: &Device, status: &St
     let mut prefs = old.clone();
     let enabled = !matches!(status.state, State::Unavailable(_));
     ui.add_enabled_ui(enabled, |ui| controls(ui, &mut prefs));
-    if enabled && prefs.surround == Some(true) {
+    if enabled && prefs.active() {
         ui.label(soft(
-            "In Windows sound settings, set games to play to NGENUITY - 8 Channel Spatial.",
+            "Windows switches its default output to NGENUITY - 8 Channel Spatial while the engine runs. \
+             Halyard switches it back afterwards. Set apps with their own output choice to use it too.",
         ));
-        if status.spatial_output == Some(false) {
-            ui.colored_label(
-                WARN,
-                "Windows does not show an active NGENUITY spatial output.",
-            );
-        }
+    }
+    if enabled && prefs.surround == Some(true) && status.spatial_output == Some(false) {
+        ui.colored_label(
+            WARN,
+            "Windows does not show an active NGENUITY spatial output.",
+        );
     }
     if enabled && prefs.mic_active() {
         ui.label(soft(

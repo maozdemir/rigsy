@@ -531,6 +531,7 @@ fn run(m: &Manager, store: &Store, follow: bool, demo: bool) -> Result<()> {
     let mut sound_state = engine::State::Off;
     let mut mic_waiting = false;
     let mut rejected_settings = Vec::new();
+    let mut output_warning = None;
     let mut showing: Option<Profile> = None;
     while !stop.load(Ordering::Relaxed) {
         // Reading from disk each round picks up edits made in the app.
@@ -564,6 +565,10 @@ fn run(m: &Manager, store: &Store, follow: bool, demo: bool) -> Result<()> {
             }
         }
         rejected_settings = status.rejected_settings;
+        if let Some(warning) = status.output_warning.filter(|warning| Some(*warning) != output_warning) {
+            say!("{warning}");
+        }
+        output_warning = status.output_warning;
         for _ in 0..20 {
             if stop.load(Ordering::Relaxed) {
                 break;

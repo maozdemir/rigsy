@@ -6,6 +6,9 @@ mod endpoint;
 mod find;
 #[cfg(any(windows, test))]
 mod link;
+mod output;
+#[cfg(windows)]
+mod policy_config;
 #[cfg(windows)]
 mod process;
 #[cfg(test)]
@@ -18,6 +21,7 @@ pub mod zmtp;
 
 use std::{
     fmt, io,
+    path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc, Arc, Mutex,
@@ -27,6 +31,7 @@ use std::{
 };
 
 use crate::profile::{Profile, SoundPrefs};
+use output::OutputAudio;
 use wire::{Reply, Request};
 use worker::Worker;
 
@@ -50,7 +55,7 @@ impl fmt::Display for State {
         match self {
             Self::Unavailable(why) | Self::Failed(why) => f.write_str(why),
             Self::Off => f.write_str("Off"),
-            Self::Starting => f.write_str("Starting…"),
+            Self::Starting => f.write_str("Starting. This can take up to 30 seconds, and other sound may cut out."),
             Self::Waiting => f.write_str("Connect the headset."),
             Self::Running { version } => write!(f, "Running ({version})"),
             Self::InUse => f.write_str("In use by another process."),
@@ -65,6 +70,7 @@ pub struct Status {
     pub spatial_output: Option<bool>,
     pub mic_waiting: bool,
     pub rejected_settings: Vec<Arc<str>>,
+    pub output_warning: Option<&'static str>,
 }
 
 #[derive(Default)]
@@ -79,6 +85,12 @@ trait Launcher {
     fn in_use(&self) -> Result<bool, String>;
     fn endpoints(&mut self) -> Result<Endpoints, String>;
     fn launch(&mut self) -> Result<Box<dyn Child>, String>;
+    fn output_journal(&self) -> Option<PathBuf> {
+        None
+    }
+    fn output_audio(&mut self) -> Result<&mut dyn OutputAudio, String> {
+        Err("Can't access Windows audio devices.".into())
+    }
 }
 
 trait Child {
@@ -204,6 +216,7 @@ impl Status {
             spatial_output: None,
             mic_waiting: false,
             rejected_settings: Vec::new(),
+            output_warning: None,
         }
     }
 }
@@ -231,6 +244,12 @@ impl Launcher for Box<dyn Launcher> {
     }
     fn launch(&mut self) -> Result<Box<dyn Child>, String> {
         (**self).launch()
+    }
+    fn output_journal(&self) -> Option<PathBuf> {
+        (**self).output_journal()
+    }
+    fn output_audio(&mut self) -> Result<&mut dyn OutputAudio, String> {
+        (**self).output_audio()
     }
 }
 

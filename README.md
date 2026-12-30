@@ -55,8 +55,11 @@ Missing sound settings use neutral defaults. Switching to a profile without
 sound settings turns processing off. A refused setting is shown in the Sound
 engine section while other processing continues.
 
-For surround, set your games to use **NGENUITY - 8 Channel Spatial** in
-Windows sound settings. For microphone clean-up, choose **NGENUITY - Microphone**
+Windows switches its default output to **NGENUITY - 8 Channel Spatial** while
+the engine runs. Halyard switches it back afterwards. Set apps with their own
+output choice to use it too.
+
+For microphone clean-up, choose **NGENUITY - Microphone**
 in your apps (it may appear as **NGENUITY - Microphone Mix**).
 
 `halyard sound` checks engine availability. `halyard sound surround on` saves
