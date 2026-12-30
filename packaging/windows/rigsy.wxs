@@ -17,7 +17,6 @@
     <Property Id="WIXUI_INSTALLDIR" Value="INSTALLDIR" />
     <Property Id="RIGSY_RELAUNCH" Secure="yes" />
     <Property Id="LAUNCHATSTARTUP" Secure="yes" />
-    <Property Id="RIGSY_STARTUP_CHECKED" Value="yes" />
     <Condition Message="LAUNCHATSTARTUP must be yes or no.">
       NOT LAUNCHATSTARTUP OR LAUNCHATSTARTUP = "yes" OR LAUNCHATSTARTUP = "no" OR REMOVE
     </Condition>
@@ -32,18 +31,26 @@
                       Name="StartupChoiceStamp" Type="raw" Win64="yes" />
     </Property>
     <SetProperty Id="RIGSY_STARTUP_CHOICE" Action="RecordStartup" Value="[LAUNCHATSTARTUP]"
-                 Before="CostFinalize" Sequence="execute">LAUNCHATSTARTUP</SetProperty>
+                 Before="CostFinalize" Sequence="execute">
+      LAUNCHATSTARTUP AND NOT Installed AND NOT WIX_UPGRADE_DETECTED
+    </SetProperty>
     <SetProperty Id="RIGSY_STARTUP_STAMP" Action="StampStartup" Value="[Date] [Time] [ProductCode]"
-                 Before="CostFinalize" Sequence="execute">LAUNCHATSTARTUP</SetProperty>
+                 Before="CostFinalize" Sequence="execute">
+      LAUNCHATSTARTUP AND NOT Installed AND NOT WIX_UPGRADE_DETECTED
+    </SetProperty>
     <SetProperty Id="RIGSY_STARTUP_CHOICE" Action="KeepStartup" Value="[RIGSY_PREVIOUS_STARTUP]"
                  Before="CostFinalize" Sequence="execute">
-      NOT LAUNCHATSTARTUP AND RIGSY_PREVIOUS_STARTUP_STAMP
+      (Installed OR WIX_UPGRADE_DETECTED) AND RIGSY_PREVIOUS_STARTUP_STAMP
       AND (RIGSY_PREVIOUS_STARTUP = "yes" OR RIGSY_PREVIOUS_STARTUP = "no")
     </SetProperty>
     <SetProperty Id="RIGSY_STARTUP_STAMP" Action="KeepStartupStamp" Value="[RIGSY_PREVIOUS_STARTUP_STAMP]"
                  Before="CostFinalize" Sequence="execute">
-      NOT LAUNCHATSTARTUP AND RIGSY_PREVIOUS_STARTUP_STAMP
+      (Installed OR WIX_UPGRADE_DETECTED) AND RIGSY_PREVIOUS_STARTUP_STAMP
       AND (RIGSY_PREVIOUS_STARTUP = "yes" OR RIGSY_PREVIOUS_STARTUP = "no")
+    </SetProperty>
+    <SetProperty Id="RIGSY_STARTUP_CHECKED" Action="InitializeStartupCheckbox" Value="yes"
+                 Before="CostFinalize" Sequence="ui">
+      UILevel = 5 AND NOT Installed AND NOT WIX_UPGRADE_DETECTED AND NOT (LAUNCHATSTARTUP = "no")
     </SetProperty>
 
     <!-- Run in the installing user's context, after the transaction commits. -->
@@ -130,7 +137,8 @@
       </Dialog>
       <!-- Keep the stock folder validation and give this navigation the highest order. -->
       <Publish Dialog="InstallDirDlg" Control="Next" Event="NewDialog" Value="RigsyStartupDlg" Order="20">
-        UILevel = 5 AND (WIXUI_DONTVALIDATEPATH OR WIXUI_INSTALLDIR_VALID = "1")
+        UILevel = 5 AND NOT Installed AND NOT WIX_UPGRADE_DETECTED AND NOT PATCH
+        AND (WIXUI_DONTVALIDATEPATH OR WIXUI_INSTALLDIR_VALID = "1")
       </Publish>
       <Publish Dialog="RigsyStartupDlg" Control="Back" Event="NewDialog" Value="InstallDirDlg">1</Publish>
       <Publish Dialog="RigsyStartupDlg" Control="Next" Property="LAUNCHATSTARTUP" Value="yes" Order="1">
@@ -142,7 +150,7 @@
       <Publish Dialog="RigsyStartupDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg" Order="3">1</Publish>
       <Publish Dialog="RigsyStartupDlg" Control="Cancel" Event="SpawnDialog" Value="CancelDlg">1</Publish>
       <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="RigsyStartupDlg" Order="20">
-        UILevel = 5 AND NOT Installed AND NOT PATCH
+        UILevel = 5 AND NOT Installed AND NOT WIX_UPGRADE_DETECTED AND NOT PATCH
       </Publish>
     </UI>
     <WixVariable Id="WixUILicenseRtf" Value="packaging/windows/license.rtf" />

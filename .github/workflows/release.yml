@@ -77,7 +77,7 @@ jobs:
             if ($p.ExitCode) { Get-Content msi-startup.log -Tail 60; throw "msiexec $action failed: $($p.ExitCode)" }
           }
           function Assert-NoRunEntry {
-            if ($null -ne (Get-ItemPropertyValue $run Rigsy -ErrorAction SilentlyContinue)) {
+            if ($null -ne (Get-ItemProperty $run -ErrorAction SilentlyContinue).Rigsy) {
               throw "The installer created an HKCU Run entry"
             }
           }
@@ -116,23 +116,31 @@ jobs:
           if ($LASTEXITCODE) { throw "Could not enable process creation auditing" }
           $record = (Get-WinEvent -LogName Security -MaxEvents 1).RecordId
           "RIGSY_AUDIT_START=$record" >> $env:GITHUB_ENV
-      - name: Upgrade from v0.3.0
+      - name: Upgrade from v0.3.0 and v0.5.0
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          $oldAsset = "halyard-0.3.0-x64.msi"
-          gh release download v0.3.0 --repo $env:GITHUB_REPOSITORY --pattern $oldAsset
-          $oldMsi = (Resolve-Path $oldAsset).Path
           $newMsi = (Resolve-Path "rigsy-$env:VERSION-x64.msi").Path
+          $machine = "HKLM:\SOFTWARE\Rigsy"
           $oldDir = "$env:ProgramFiles\Halyard"
           $newDir = "$env:ProgramFiles\Rigsy"
           $menu = "$env:ProgramData\Microsoft\Windows\Start Menu\Programs"
           $oldShortcut = Join-Path $menu "Halyard.lnk"
           $newShortcut = Join-Path $menu "Rigsy.lnk"
-          function Invoke-Msi($action, $msi, $log) {
-            $p = Start-Process msiexec -PassThru -ArgumentList $action, "`"$msi`"", "/qn", "/l*v", $log
+          function Get-ReleaseMsi($tag, $asset) {
+            gh release download $tag --repo $env:GITHUB_REPOSITORY --pattern $asset --dir $env:RUNNER_TEMP | Out-Null
+            $release = gh api "repos/$env:GITHUB_REPOSITORY/releases/tags/$tag" | ConvertFrom-Json
+            $digest = ($release.assets | Where-Object { $_.name -eq $asset }).digest
+            $file = Join-Path $env:RUNNER_TEMP $asset
+            $hash = (Get-FileHash $file -Algorithm SHA256).Hash
+            if ($digest -ne "sha256:$hash") { throw "Missing or incorrect SHA-256 digest for $asset" }
+            $file
+          }
+          function Invoke-Msi($action, $msi, $log, [string[]]$properties = @()) {
+            $arguments = @($action, "`"$msi`"", "/qn", "/norestart", "/l*v", $log) + $properties
+            $p = Start-Process msiexec -PassThru -ArgumentList $arguments
             $p.WaitForExit()
             if ($p.ExitCode) { Get-Content $log -Tail 60; throw "msiexec $action failed: $($p.ExitCode)" }
           }
@@ -145,10 +153,19 @@ jobs:
               "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*" |
               Where-Object { $_.DisplayName -in @("Halyard", "Rigsy") }
           }
+          $oldMsi = Get-ReleaseMsi "v0.3.0" "halyard-0.3.0-x64.msi"
           Invoke-Msi "/i" $oldMsi "msi-old-install.log"
           if (!(Test-Path "$oldDir\halyard.exe") -or !(Test-Path $oldShortcut) -or
               (Get-MachinePath) -notcontains $oldDir) { throw "v0.3.0 install is incomplete" }
-          Invoke-Msi "/i" $newMsi "msi-upgrade.log"
+          $stamp = "original-startup-choice"
+          if (!(Test-Path $machine)) { New-Item $machine | Out-Null }
+          New-ItemProperty $machine StartupChoice -Value "no" -PropertyType String -Force | Out-Null
+          New-ItemProperty $machine StartupChoiceStamp -Value $stamp -PropertyType String -Force | Out-Null
+          Invoke-Msi "/i" $newMsi "msi-upgrade.log" @("LAUNCHATSTARTUP=yes")
+          $metadata = Get-ItemProperty $machine
+          if ($metadata.StartupChoice -cne "no" -or $metadata.StartupChoiceStamp -cne $stamp) {
+            throw "The upgrade replaced the prior startup choice or stamp"
+          }
           if (Test-Path $oldDir) { throw "Old install folder remains" }
           if (Test-Path $oldShortcut) { throw "Old Start menu shortcut remains" }
           $path = Get-MachinePath
@@ -164,6 +181,26 @@ jobs:
           if ((Test-Path $newDir) -or (Test-Path $newShortcut) -or
               (Get-MachinePath) -contains $newDir -or @(Get-AppUninstallEntries).Count) {
             throw "Rigsy was not fully removed"
+          }
+
+          $oldMsi = Get-ReleaseMsi "v0.5.0" "rigsy-0.5.0-x64.msi"
+          Invoke-Msi "/i" $oldMsi "msi-0.5.0-install.log"
+          $entries = @(Get-AppUninstallEntries)
+          if ($entries.Count -ne 1 -or $entries[0].DisplayVersion -ne "0.5.0") {
+            throw "Expected one v0.5.0 uninstall entry"
+          }
+          Invoke-Msi "/i" $newMsi "msi-0.5.0-upgrade.log" @("LAUNCHATSTARTUP=yes")
+          try {
+            $entries = @(Get-AppUninstallEntries)
+            if ($entries.Count -ne 1 -or $entries[0].DisplayVersion -ne $env:VERSION) {
+              throw "The upgrade did not replace v0.5.0"
+            }
+            $metadata = Get-ItemProperty $machine -ErrorAction Stop
+            if ($null -ne $metadata.StartupChoice -or $null -ne $metadata.StartupChoiceStamp) {
+              throw "The upgrade from v0.5.0 wrote a startup choice or stamp"
+            }
+          } finally {
+            Invoke-Msi "/x" $newMsi "msi-0.5.0-uninstall.log"
           }
       - name: Install it, run it, remove it
         shell: pwsh

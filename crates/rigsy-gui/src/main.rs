@@ -259,6 +259,7 @@ struct App {
     pictures: pictures::Pictures,
     store: Store,
     settings: Settings,
+    settings_problem: Option<String>,
     list: Vec<Profile>,
     current: usize,
     /// The profile chosen by hand, to return to when no listed app runs.

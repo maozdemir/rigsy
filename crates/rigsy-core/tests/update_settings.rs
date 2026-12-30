@@ -41,3 +41,20 @@ fn checks_are_enabled_by_default_and_in_old_settings() {
     let opted_out = toml::Value::try_from(store.settings()).unwrap();
     assert_eq!(opted_out.get("check_updates").and_then(toml::Value::as_bool), Some(false));
 }
+
+#[test]
+fn unreadable_settings_keep_defaults_and_are_never_replaced() {
+    use rigsy_core::profile::Settings;
+
+    let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+    let store = Store::open(dir.path());
+    let path = dir.path().join("settings.toml");
+    assert_eq!(store.load_settings().unwrap(), Settings::default());
+    for contents in [&b"active = ["[..], &[0xff]] {
+        fs::write(&path, contents).unwrap();
+        assert!(store.load_settings().is_err());
+        assert_eq!(store.settings(), Settings::default());
+        assert!(store.save_settings(&Settings::default()).is_err());
+        assert_eq!(fs::read(&path).unwrap(), contents);
+    }
+}

@@ -44,10 +44,9 @@ impl Startup {
         let fresh = registry
             .installer_choice()?
             .filter(|(stamp, _)| settings.installer_choice_seen.as_ref() != Some(stamp));
-        let wanted = fresh
-            .as_ref()
-            .map(|(_, choice)| *choice)
-            .or(settings.launch_at_startup)
+        let wanted = settings
+            .launch_at_startup
+            .or_else(|| fresh.as_ref().map(|(_, choice)| *choice))
             .unwrap_or(true);
         let disabled = registry.windows_disabled()?;
         let notice = !disabled && fresh.is_none() && settings.launch_at_startup.is_none();

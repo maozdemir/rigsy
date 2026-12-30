@@ -6,17 +6,24 @@ impl App {
         #[cfg(windows)] mut desktop: Option<windows::Desktop>,
     ) -> Self {
         let store = Store::open(dir);
-        let mut settings = store.settings();
+        let (mut settings, settings_problem) = match store.load_settings() {
+            Ok(settings) => (settings, None),
+            Err(e) => (Settings::default(), Some(format!("Can't read settings. {e}"))),
+        };
         let (mut list, bad) = store.load_all();
         let mut problems: Vec<_> = bad.iter().map(|e| format!("Can't read profile. {e}")).collect();
         #[cfg(windows)]
         if let Some(desktop) = &mut desktop {
-            let before = settings.clone();
-            if let Err(e) = desktop.load_startup(&mut settings) {
-                problems.push(format!("Could not set up launch at startup. {e}"));
-            } else if settings != before {
-                if let Err(e) = store.save_settings(&settings) {
-                    problems.push(format!("Settings not saved. {e}"));
+            if settings_problem.is_some() {
+                desktop.show();
+            } else {
+                let before = settings.clone();
+                if let Err(e) = desktop.load_startup(&mut settings) {
+                    problems.push(format!("Could not set up launch at startup. {e}"));
+                } else if settings != before {
+                    if let Err(e) = store.save_settings(&settings) {
+                        problems.push(format!("Settings not saved. {e}"));
+                    }
                 }
             }
         }
@@ -52,6 +59,7 @@ impl App {
             store,
             chosen: settings.active.clone(),
             settings,
+            settings_problem,
             saved: list[current].clone(),
             list,
             current,
@@ -159,6 +167,9 @@ impl App {
     }
 
     pub(super) fn keep_settings(&mut self) {
+        if self.settings_problem.is_some() {
+            return;
+        }
         if let Err(e) = self.store.save_settings(&self.settings) {
             self.say(format!("Settings not saved. {e}"), true);
         }

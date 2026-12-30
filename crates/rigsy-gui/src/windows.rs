@@ -8,13 +8,13 @@ use registry::Registry;
 
 use crate::{
     icon,
-    lifecycle::{close_action, CloseAction, CloseRequest},
+    lifecycle::{close_action, CloseAction, CloseRequest, TrayWatchdog},
     startup::Startup,
     App,
 };
 use eframe::{egui, Frame};
 use rigsy_core::profile::{OnClose, Settings};
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, rc::Rc, time::Instant};
 use tray_icon::{
     menu::{Menu, MenuEvent, MenuItem},
     Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
@@ -26,6 +26,7 @@ pub struct Desktop {
     instance: Instance,
     window: Option<NativeWindow>,
     tray: Option<Tray>,
+    tray_watchdog: TrayWatchdog,
     pub startup: Startup,
     pub asking: bool,
 }
@@ -38,6 +39,7 @@ impl Desktop {
             instance,
             window,
             tray,
+            tray_watchdog: TrayWatchdog::default(),
             startup: Startup::default(),
             asking: false,
         };
@@ -79,6 +81,12 @@ impl Desktop {
             .is_some_and(|window| self.tray_ready() && window.hide())
     }
 
+    pub fn show(&self) {
+        if let Some(window) = &self.window {
+            window.open();
+        }
+    }
+
     pub fn poll(&mut self, setting: OnClose, ctx: &egui::Context) -> bool {
         let mut open = self.instance.take_open();
         let mut quit = false;
@@ -116,8 +124,14 @@ impl Desktop {
                         return true;
                     }
                 }
+                open |= self.asking;
             }
-            if open {
+            let tray_lost = self.tray_watchdog.should_show(
+                !open && window.hidden(),
+                Instant::now(),
+                || self.tray.as_ref().is_some_and(Tray::ready),
+            );
+            if open || tray_lost {
                 window.open();
             }
         } else if open {

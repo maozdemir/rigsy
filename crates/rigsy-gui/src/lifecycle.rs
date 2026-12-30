@@ -63,6 +63,7 @@ pub use decisions::*;
 #[cfg(any(windows, test))]
 mod decisions {
     use rigsy_core::profile::OnClose;
+    use std::time::{Duration, Instant};
 
     #[derive(Clone, Copy)]
     pub enum CloseRequest {
@@ -85,16 +86,57 @@ mod decisions {
         }
     }
 
+    #[derive(Debug, PartialEq, Eq)]
+    pub enum InstanceWait {
+        Acquired,
+        Opened,
+        Pending,
+    }
+
     pub fn claim_instance<E>(
-        mut wait_for_mutex: impl FnMut(u32) -> Result<bool, E>,
-        signal_open: impl FnOnce(),
-    ) -> Result<bool, E> {
-        if wait_for_mutex(0)? {
-            return Ok(true);
+        try_mutex: impl FnOnce() -> Result<bool, E>,
+        signal_open: impl FnOnce() -> Result<(), E>,
+        mut wait_for_response: impl FnMut(u32) -> Result<InstanceWait, E>,
+    ) -> Result<InstanceWait, E> {
+        if try_mutex()? {
+            return Ok(InstanceWait::Acquired);
         }
-        signal_open();
-        // Take over if the first copy was already closing. A running or hung
-        // first copy keeps ownership.
-        wait_for_mutex(750)
+        signal_open()?;
+        match wait_for_response(750)? {
+            InstanceWait::Pending => wait_for_response(5000),
+            response => Ok(response),
+        }
+    }
+
+    #[derive(Default)]
+    pub struct TrayWatchdog {
+        next_check: Option<Instant>,
+        misses: u8,
+    }
+
+    impl TrayWatchdog {
+        pub fn should_show(
+            &mut self,
+            hidden: bool,
+            now: Instant,
+            exists: impl FnOnce() -> bool,
+        ) -> bool {
+            if !hidden {
+                *self = Self::default();
+                return false;
+            }
+            let interval = Duration::from_secs(10);
+            let deadline = self.next_check.get_or_insert_with(|| now + interval);
+            if now < *deadline {
+                return false;
+            }
+            *deadline = now + interval;
+            self.misses = if exists() { 0 } else { self.misses + 1 };
+            if self.misses == 3 {
+                *self = Self::default();
+                return true;
+            }
+            false
+        }
     }
 }

@@ -1,10 +1,13 @@
-use crate::lifecycle::{claim_instance, close_action, CloseAction, CloseRequest, Launch};
+use crate::lifecycle::{
+    claim_instance, close_action, CloseAction, CloseRequest, InstanceWait, Launch, TrayWatchdog,
+};
 use crate::startup::{run_command, Startup, StartupRegistry};
 use rigsy_core::profile::{OnClose, Settings};
 use std::{
     ffi::OsStr,
     io,
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 struct Registry {
@@ -59,7 +62,7 @@ fn startup_decision_table() {
                         };
                         let state = Startup::load(&mut registry, Some(exe), &mut settings).unwrap();
                         let fresh = stamp == Some("new");
-                        let wanted = if fresh { yes } else { saved.unwrap_or(true) };
+                        let wanted = saved.unwrap_or(if fresh { yes } else { true });
                         assert_eq!(state.available(), installed);
                         assert_eq!(state.enabled(), installed && wanted && !disabled);
                         assert_eq!(state.disabled_by_windows(), installed && disabled);
@@ -147,38 +150,76 @@ fn first_close_and_remembered_answers() {
 }
 
 #[test]
-fn second_copy_signals_and_exits() {
+fn second_copy_waits_for_open_or_takeover() {
     use std::cell::Cell;
+    use InstanceWait::{Acquired, Opened, Pending};
 
     let signal = Cell::new(false);
-    assert!(claim_instance(
-        |timeout| {
-            assert_eq!(timeout, 0);
-            Ok::<_, io::Error>(true)
-        },
-        || signal.set(true)
-    )
-    .unwrap());
+    let signal_open = || {
+        signal.set(true);
+        Ok(())
+    };
+    assert_eq!(
+        claim_instance(
+            || Ok::<_, io::Error>(true),
+            signal_open,
+            |_| unreachable!(),
+        )
+        .unwrap(),
+        Acquired
+    );
     assert!(!signal.get());
 
-    for first_exits in [false, true] {
+    for (responses, phases, expected) in [
+        ([Opened, Pending], &[750][..], Opened),
+        ([Acquired, Pending], &[750][..], Acquired),
+        ([Pending, Opened], &[750, 5000][..], Opened),
+        ([Pending, Acquired], &[750, 5000][..], Acquired),
+        ([Pending, Pending], &[750, 5000][..], Pending),
+    ] {
+        let mut waits = Vec::new();
+        let mut responses = responses.into_iter();
         signal.set(false);
-        let owns_mutex = claim_instance(
+        let result = claim_instance(
+            || Ok::<_, io::Error>(false),
+            signal_open,
             |timeout| {
-                if timeout == 0 {
-                    assert!(!signal.get());
-                    return Ok::<_, io::Error>(false);
-                }
                 assert!(signal.get());
-                assert_eq!(timeout, 750);
-                Ok(first_exits)
+                waits.push(timeout);
+                Ok(responses.next().unwrap())
             },
-            || signal.set(true),
         )
         .unwrap();
-        assert!(signal.get());
-        assert_eq!(owns_mutex, first_exits);
+        assert_eq!(waits, phases);
+        assert_eq!(result, expected);
     }
+}
+
+#[test]
+fn hidden_tray_is_checked_every_ten_seconds_and_recovers_after_three_misses() {
+    let mut watchdog = TrayWatchdog::default();
+    let start = Instant::now();
+    let mut check = |hidden, seconds, exists| {
+        watchdog.should_show(hidden, start + Duration::from_secs(seconds), || {
+            Option::<bool>::expect(exists, "unexpected tray probe")
+        })
+    };
+    for (time, exists) in [
+        (0, None),
+        (9, None),
+        (10, Some(false)),
+        (20, Some(false)),
+        (30, Some(true)),
+        (40, Some(false)),
+        (50, Some(false)),
+    ] {
+        assert!(!check(true, time, exists));
+    }
+    assert!(!check(false, 55, None));
+    assert!(!check(true, 60, None));
+    assert!(!check(true, 70, Some(false)));
+    assert!(!check(true, 80, Some(false)));
+    assert!(check(true, 90, Some(false)));
 }
 
 #[test]

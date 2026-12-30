@@ -70,6 +70,9 @@ impl eframe::App for App {
             .frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::symmetric(22, 9)))
             .show(ui, |ui| {
                 self.top_bar(ui);
+                if let Some(problem) = &self.settings_problem {
+                    ui.colored_label(WARN, problem);
+                }
                 if let Some(updates) = &mut self.profiles_ui.updates {
                     updates.banner(ui);
                 }
@@ -154,7 +157,9 @@ impl App {
                 self.commit();
                 self.list[self.current] == self.saved
             };
-            let saved = profile_saved && self.store.save_settings(&self.settings).is_ok();
+            let saved = profile_saved
+                && self.settings_problem.is_none()
+                && self.store.save_settings(&self.settings).is_ok();
             if let Some(updates) = &mut self.profiles_ui.updates {
                 updates.queue_install(verified, saved, &mut self.install_on_exit.lock().unwrap(), ctx);
             }
