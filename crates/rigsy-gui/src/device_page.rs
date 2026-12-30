@@ -46,6 +46,12 @@ impl App {
     }
 
     fn rename_everywhere_macro(&mut self, edited: &Profile, old: &str, new: &str) {
+        if let Some(app) = app_with_own_macro(&self.list[self.current], new) {
+            self.rejected_edit = Some(format!(
+                "{app} has its own macro called {new}. Choose another name."
+            ));
+            return;
+        }
         let mut next = self.list[self.current].clone();
         rename_app_bindings(&mut next, old, new);
         match apps::set_for(&mut next, &Scope::Everywhere, edited) {
@@ -193,6 +199,12 @@ fn update_bindings(profile: &mut Profile, edit: &MacroEdit) {
     }
 }
 
+fn app_with_own_macro<'a>(profile: &'a Profile, name: &str) -> Option<&'a str> {
+    let mut apps = profile.app_settings.iter();
+    apps.find(|app| app.macros.iter().flatten().any(|item| item.name == name))
+        .map(|app| app.name.as_str())
+}
+
 fn rename_app_bindings(profile: &mut Profile, old: &str, new: &str) {
     let binding = |name: &str| {
         SettingValue::try_from(Binding::Macro(name.into())).expect("bindings are TOML values")
@@ -200,9 +212,11 @@ fn rename_app_bindings(profile: &mut Profile, old: &str, new: &str) {
     let old_binding = binding(old);
     let new_binding = binding(new);
     for app in &mut profile.app_settings {
-        if app.macros.iter().flatten().any(|item| item.name == old)
-            || app.hidden_macros.contains(old)
-        {
+        if app.hidden_macros.remove(old) {
+            app.hidden_macros.insert(new.into());
+            continue;
+        }
+        if app.macros.iter().flatten().any(|item| item.name == old) {
             continue;
         }
         for patch in app.devices.values_mut() {

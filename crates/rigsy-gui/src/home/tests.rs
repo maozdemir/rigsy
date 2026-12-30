@@ -63,7 +63,7 @@ fn demo_status() -> Status {
 }
 
 #[test]
-fn home_dpi_edit_activates_the_shown_stage_and_undo_restores_the_pointer() {
+fn home_dpi_edit_activates_the_shown_stage_and_undo_restores_its_dpi() {
     for scope in scopes() {
         let ctx = context();
         let mut edits = RowEdit::default();
@@ -99,7 +99,11 @@ fn home_dpi_edit_activates_the_shown_stage_and_undo_restores_the_pointer() {
                     stage_dpi(rows, &mut edits, &mut config, &status);
                 }));
         });
-        assert_eq!(config.pointer, Some(old));
+        // The mouse is still on the shown stage, so Undo must not move it.
+        let mut expected = old;
+        expected.active_stage = stage;
+        expected.stages[stage].enabled = true;
+        assert_eq!(config.pointer, Some(expected));
     }
 }
 

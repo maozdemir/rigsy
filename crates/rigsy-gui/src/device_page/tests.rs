@@ -384,3 +384,22 @@ fn every_setting_has_a_real_marker_and_reset_row() {
         "missing rows: {missing:?}; stored brightness marker: {stored_marker}"
     );
 }
+
+#[test]
+fn a_rename_never_points_an_app_at_its_own_macro() {
+    let mut profile = Profile::new("Everywhere");
+    let mut app = apps::App::new("Game", ["game.exe"]);
+    app.macros = Some(vec![rigsy_core::protocol::dart::Macro {
+        name: "Cure".into(),
+        repeat: Default::default(),
+        steps: Vec::new(),
+    }]);
+    app.hidden_macros.insert("Heal".into());
+    profile.app_settings.push(app);
+
+    assert_eq!(app_with_own_macro(&profile, "Cure"), Some("Game"));
+    assert_eq!(app_with_own_macro(&profile, "Mend"), None);
+    rename_app_bindings(&mut profile, "Heal", "Mend");
+    let hidden = &profile.app_settings[0].hidden_macros;
+    assert!(hidden.contains("Mend") && !hidden.contains("Heal"));
+}

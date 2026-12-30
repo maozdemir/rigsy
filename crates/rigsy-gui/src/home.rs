@@ -274,6 +274,13 @@ fn stage_dpi(
             },
         );
     });
+    if let (Some(old), Some(new)) = (&before, &mut config.pointer) {
+        if old != new && stage < new.stages.len() {
+            // Undo gives the DPI back without moving the mouse to another stage.
+            new.active_stage = stage;
+            new.stages[stage].enabled = true;
+        }
+    }
     config.dpi_edited(before.as_ref());
 }
 
