@@ -181,6 +181,9 @@ jobs:
               if ($starts.Count) { break }
               Start-Sleep -Milliseconds 200
             } while ((Get-Date) -lt $deadline)
+            # A second start would come a little later.
+            Start-Sleep -Seconds 2
+            $starts = @(Get-GuiStarts)
             if ($starts.Count -ne 1 -or $starts[0].Image -ne "$dir\rigsy-gui.exe") {
               throw "Expected one Rigsy start from the install folder"
             }
