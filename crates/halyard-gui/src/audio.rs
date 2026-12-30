@@ -1,13 +1,13 @@
-use eframe::egui::{Slider, Ui};
+use eframe::egui::{self, vec2, DragValue, Shape, Slider, Stroke, Ui};
 use halyard_core::{
     manager::{Device, Link, Status},
-    profile::DeviceConfig,
-    protocol::headset::{abilities, Abilities, Setting},
+    profile::{DeviceConfig, HeadsetPrefs},
+    protocol::headset::{abilities, curve_name, Abilities, Setting, BANDS, CURVES, GAIN_MAX, GAIN_STEP},
 };
 
 use crate::{
     theme::*,
-    widgets::{row, segmented, toggle},
+    widgets::{primary, row, segmented, toggle},
 };
 
 pub fn show(ui: &mut Ui, c: &mut DeviceConfig, d: &Device, st: &Status) {
@@ -81,5 +81,79 @@ pub fn show(ui: &mut Ui, c: &mut DeviceConfig, d: &Device, st: &Status) {
     } else {
         ui.add_space(4.0);
         ui.label(soft("Settings you change here are saved in the profile. Mute is not."));
+    }
+}
+
+pub fn equaliser(ui: &mut Ui, c: &mut DeviceConfig) {
+    let Some(mut curve) = c.headset.as_ref().and_then(|h| h.equalizer) else {
+        ui.label(title("The headset is using its own curve"));
+        ui.label(soft(
+            "Headsets don't say how their equaliser is set, so Halyard can't show it. \
+             Setting it here starts from flat and replaces all ten bands.",
+        ));
+        ui.add_space(4.0);
+        if primary(ui, "Set the equaliser").clicked() {
+            c.headset.get_or_insert_with(Default::default).equalizer = Some(CURVES[0].1);
+        }
+        return;
+    };
+    let mut release = false;
+    ui.horizontal(|ui| {
+        row(ui, "Curve", |ui| {
+            egui::ComboBox::from_id_salt("curve").width(170.0).selected_text(curve_name(&curve)).show_ui(ui, |ui| {
+                for (name, preset) in CURVES {
+                    ui.selectable_value(&mut curve, preset, name);
+                }
+            });
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            release = ui
+                .button("Leave to headset")
+                .on_hover_text("Stop setting the equaliser in this profile. The headset keeps the last curve.")
+                .clicked();
+        });
+    });
+    ui.add_space(6.0);
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.spacing_mut().slider_width = 150.0;
+        let zero = ui.painter().add(Shape::Noop);
+        let mut span: Option<egui::Rect> = None;
+        for (gain, band) in curve.iter_mut().zip(BANDS) {
+            ui.push_id(band, |ui| {
+                ui.allocate_ui_with_layout(vec2(74.0, 220.0), egui::Layout::top_down(egui::Align::Center), |ui| {
+                    let name = ui.label(band);
+                    let slider = Slider::new(gain, -GAIN_MAX..=GAIN_MAX)
+                        .step_by(f64::from(GAIN_STEP))
+                        .vertical()
+                        .trailing_fill(false)
+                        .show_value(false);
+                    // Placed by hand: a slider doesn't follow a centred layout.
+                    let (_, cell) = ui.allocate_space(vec2(74.0, 154.0));
+                    let track = egui::Rect::from_center_size(cell.center(), vec2(ui.spacing().interact_size.y, 150.0));
+                    let r = ui.put(track, slider).labelled_by(name.id);
+                    span = Some(span.map_or(r.rect, |s| s.union(r.rect)));
+                    let field = DragValue::new(gain)
+                        .range(-GAIN_MAX..=GAIN_MAX)
+                        .speed(0.1)
+                        .fixed_decimals(1)
+                        .custom_formatter(|v, _| if v == 0.0 { "0.0".into() } else { format!("{v:+.1}") });
+                    if ui.add_sized([58.0, 28.0], field).labelled_by(name.id).changed() {
+                        *gain = (*gain / GAIN_STEP).round() * GAIN_STEP;
+                    }
+                });
+            });
+        }
+        // Where the headset leaves the sound as it is.
+        if let Some(s) = span {
+            let line = Shape::hline(s.expand(18.0).x_range(), s.center().y, Stroke::new(1.0, LINE));
+            ui.painter().set(zero, line);
+        }
+    });
+    ui.label(soft("Gains in decibels. Large boosts can distort at high volume; lowering the other bands is safer."));
+    let prefs = c.headset.get_or_insert_with(Default::default);
+    prefs.equalizer = (!release).then_some(curve);
+    if *prefs == HeadsetPrefs::default() {
+        c.headset = None;
     }
 }

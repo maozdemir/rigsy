@@ -19,7 +19,8 @@ are used here only to say which hardware works.
   chosen keys.
 - **Mouse:** DPI stages, polling rate, button assignments, macros, and saving
   to the mouse's own memory.
-- **Headset:** battery, microphone mute, sidetone, auto-off, voice prompts.
+- **Headset:** battery, microphone mute, sidetone, auto-off, voice prompts,
+  equaliser.
 - **Profiles:** one file for all devices, switched by hand or when an app starts.
 - **Command line:** the same settings without a window.
 
@@ -30,7 +31,7 @@ What works depends on the model:
 | Pulsefire Dart (wired and wireless) | Lighting, DPI, polling rate, buttons, macros, on-board memory |
 | Pulsefire Haste, Surge, FPS Pro, Core, Raid | Lighting |
 | Alloy Origins, Origins Core, Origins 60, Origins 65, Elite 2 | Lighting |
-| Cloud III S Wireless | Battery, mute, sidetone, auto-off, voice prompts |
+| Cloud III S Wireless | Battery, mute, sidetone, auto-off, voice prompts, 10-band equaliser |
 | Cloud Alpha Wireless | Battery, mute, sidetone, auto-off, voice prompts |
 | Cloud III Wireless | Battery, mute, sidetone, auto-off |
 | Cloud II Wireless, Cloud Flight S | Battery, sidetone, auto-off |
@@ -61,6 +62,9 @@ in your apps (it may appear as **NGENUITY - Microphone Mix**).
 `halyard sound` checks engine availability. `halyard sound surround on` saves
 the setting to your active profile. Keep the Halyard window or `halyard run`
 open to apply sound processing.
+
+The headset's own equaliser is separate: Halyard sends it over USB, without
+NGENUITY. If both equalisers are on, they add up.
 
 ## Try it without hardware
 

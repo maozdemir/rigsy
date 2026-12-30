@@ -183,6 +183,8 @@ struct Worker {
     epoch: Instant,
     last_sent: Vec<Rgb>,
     last_frame_at: Option<Instant>,
+    /// The device was off and is back; it may have missed or lost settings.
+    woke: bool,
 }
 
 impl Worker {
@@ -196,6 +198,7 @@ impl Worker {
             epoch: Instant::now(),
             last_sent: Vec::new(),
             last_frame_at: None,
+            woke: false,
         }
     }
 
@@ -243,6 +246,9 @@ impl Worker {
                     next_frame = Instant::now() + frame_time;
                     self.light()?;
                     self.listen()?;
+                    if std::mem::take(&mut self.woke) {
+                        self.resend()?;
+                    }
                     if Instant::now() >= next_ask {
                         next_ask = Instant::now() + ASK_EVERY;
                         let ask = if self.model.protocol == Protocol::Dart {
@@ -278,6 +284,8 @@ impl Worker {
                     Setting::SidetoneVolume(v) => Reading::SidetoneVolume(v),
                     Setting::AutoOff(v) => Reading::AutoOff(v),
                     Setting::VoicePrompts(v) => Reading::VoicePrompts(v),
+                    // Never reported back, so there is nothing to show.
+                    Setting::Band { .. } => return Ok(()),
                 });
             }
             Cmd::SaveOnboard if self.model.has_pointer_settings() => {
@@ -354,6 +362,20 @@ impl Worker {
         Ok(())
     }
 
+    /// Sends every setting of the profile again.
+    fn resend(&mut self) -> Result<(), TransportError> {
+        if self.model.has_pointer_settings() {
+            self.send(self.pointer_reports(None))?;
+        }
+        if self.model.is_headset() {
+            let now = self.config.headset.clone().unwrap_or_default();
+            for s in headset_changes(&HeadsetPrefs::default(), &now) {
+                self.act(Cmd::Headset(s))?;
+            }
+        }
+        Ok(())
+    }
+
     fn light(&mut self) -> Result<(), TransportError> {
         let Some(l) = self.config.lighting.as_ref().filter(|_| self.model.has_lights()) else {
             return Ok(());
@@ -389,10 +411,20 @@ impl Worker {
         Ok(())
     }
 
-    fn note(&self, r: Reading) {
+    /// Link state as reported by a dongle.
+    fn linked(&mut self, v: bool) {
+        let mut s = self.status.write().unwrap();
+        self.woke |= v && s.link == Link::Asleep;
+        s.link = if v { Link::Ready } else { Link::Asleep };
+    }
+
+    fn note(&mut self, r: Reading) {
+        if let Reading::Linked(v) = r {
+            return self.linked(v);
+        }
         let mut s = self.status.write().unwrap();
         match r {
-            Reading::Linked(v) => s.link = if v { Link::Ready } else { Link::Asleep },
+            Reading::Linked(_) => {}
             Reading::Battery(v) => s.battery = Some(v),
             Reading::Charging(v) => s.charging = Some(v),
             Reading::MicMuted(v) => s.mic_muted = Some(v),
@@ -405,7 +437,10 @@ impl Worker {
         }
     }
 
-    fn note_dart(&self, r: dart::Reply) {
+    fn note_dart(&mut self, r: dart::Reply) {
+        if let dart::Reply::Linked(v) = r {
+            return self.linked(v);
+        }
         let mut s = self.status.write().unwrap();
         match r {
             dart::Reply::Firmware(v) => s.firmware = Some(v),
@@ -413,7 +448,7 @@ impl Worker {
                 s.battery = Some(percent);
                 s.charging = Some(charging);
             }
-            dart::Reply::Linked(v) => s.link = if v { Link::Ready } else { Link::Asleep },
+            dart::Reply::Linked(_) => {}
             dart::Reply::Stages(v) => s.stored_stages = Some(v),
             dart::Reply::ActiveStage(v) => s.active_stage = Some(v),
         }
@@ -433,6 +468,9 @@ fn headset_changes(old: &HeadsetPrefs, new: &HeadsetPrefs) -> Vec<Setting> {
     }
     if new.voice_prompts != old.voice_prompts {
         out.extend(new.voice_prompts.map(Setting::VoicePrompts));
+    }
+    if let Some(c) = &new.equalizer {
+        out.extend(headset::curve_changes(old.equalizer.as_ref(), c));
     }
     out
 }
@@ -806,6 +844,37 @@ mod tests {
         p.devices.insert(d.id.clone(), DeviceConfig { headset: Some(prefs), ..Default::default() });
         configure(&d, &p);
         wait("auto off", || d.status().auto_off == Some(30));
+        d.stop();
+    }
+
+    #[test]
+    fn equaliser_is_sent_by_band_and_again_after_waking() {
+        let model = catalog::by_slug("cloud-iii-s-wireless").unwrap();
+        let sim = Sim::new(model.protocol);
+        let (log, off) = (sim.log(), sim.off_switch());
+        let d = Device::spawn("h".into(), model, "sim:h".into(), Ok(Box::new(sim)));
+        let bands = || -> Vec<u8> {
+            log.lock().unwrap().iter().filter(|r| r.bytes[5] == 0x5f).map(|r| r.bytes[6]).collect()
+        };
+        wait("first reading", || d.status().battery == Some(85));
+        let mut p = Profile::new("P");
+        let mut curve = headset::CURVES[1].1;
+        let mut set = |curve| {
+            let prefs = HeadsetPrefs { equalizer: Some(curve), ..Default::default() };
+            p.devices.insert(d.id.clone(), DeviceConfig { headset: Some(prefs), ..Default::default() });
+            configure(&d, &p);
+        };
+        set(curve);
+        wait("whole curve", || bands() == (0..10).collect::<Vec<u8>>());
+        curve[4] = 3.0;
+        set(curve);
+        wait("one band", || bands().len() == 11 && bands()[10] == 4);
+
+        off.store(true, Ordering::Relaxed);
+        wait("asleep", || d.status().link == Link::Asleep);
+        log.lock().unwrap().clear();
+        off.store(false, Ordering::Relaxed);
+        wait("curve again", || bands() == (0..10).collect::<Vec<u8>>());
         d.stop();
     }
 

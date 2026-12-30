@@ -26,7 +26,10 @@ use halyard_core::{
     effects::{Effect, Lighting},
     manager::{Device, Link, Manager, Source, Status},
     profile::{DeviceConfig, Profile, Settings, Store},
-    protocol::dart::{Binding, Button},
+    protocol::{
+        dart::{Binding, Button},
+        headset::{abilities, curve_name},
+    },
     Rgb,
 };
 use lighting::LightUi;
@@ -133,6 +136,7 @@ enum Tab {
     Macros,
     Memory,
     Audio,
+    Equaliser,
 }
 
 impl Tab {
@@ -151,6 +155,9 @@ impl Tab {
         }
         if d.model.is_headset() {
             t.push((Tab::Audio, "Audio"));
+            if abilities(d.model.protocol).equalizer {
+                t.push((Tab::Equaliser, "Equaliser"));
+            }
         }
         t
     }
@@ -599,6 +606,7 @@ impl App {
                         }
                         sound::show(ui, &mut config, d, &self.sound.status());
                     }
+                    Tab::Equaliser => audio::equaliser(ui, &mut config),
                 }
             });
         });
@@ -693,6 +701,10 @@ fn stage_line(d: &Device, st: &Status, c: &DeviceConfig, tab: Tab) -> String {
             (Some(b), Some(true)) => format!("Battery {b}%, microphone muted"),
             (Some(b), _) => format!("Battery {b}%"),
             _ => "Waiting for a reading".into(),
+        },
+        Tab::Equaliser => match c.headset.as_ref().and_then(|h| h.equalizer) {
+            Some(curve) => curve_name(&curve).into(),
+            None => "The headset's own curve".into(),
         },
         Tab::Sensitivity => match &c.pointer {
             Some(p) => {
