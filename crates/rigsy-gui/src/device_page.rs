@@ -1,18 +1,22 @@
 use super::*;
 use crate::home::put_config;
-use rigsy_core::layout::{Body, Layout};
+use rigsy_core::{
+    apps::{self, Scope, Setting, SettingValue},
+    layout::{Body, Layout},
+};
 
 use crate::ui::{palette::Palette, parts::*};
+
+#[cfg(test)]
+mod tests;
 
 impl App {
     pub(super) fn device_page(&mut self, ui: &mut Ui, d: &Arc<Device>) {
         let st = d.status();
-        let mut config = self.list[self.current]
-            .devices
-            .get(&d.id)
-            .cloned()
-            .unwrap_or_default();
-        let before = config.clone();
+        let before = self.selected_profile();
+        let mut profile = before.clone();
+        let old = before.devices.get(&d.id).cloned().unwrap_or_default();
+        let mut config = old.clone();
         self.device_notes(ui, d, &st);
         self.drawing(ui, d, &st, &mut config);
         self.pictures.colour_choice(ui, d, &mut self.settings);
@@ -24,21 +28,47 @@ impl App {
             _ => {}
         }
         self.device_tabs(ui, d);
-        let mut macros = self.list[self.current].macros.clone();
-        let edit = self.device_section(ui, d, &st, &mut config, &mut macros);
-        let profile = &mut self.list[self.current];
-        if config != before {
-            put_config(profile, &d.id, config);
+        let (edit, action) = self.scope_rows(ui, &d.id, |app, ui| {
+            app.device_section(ui, d, &st, &mut config, &mut profile.macros)
+        });
+        if config != old {
+            put_config(&mut profile, &d.id, config);
         }
-        profile.macros = macros;
-        if let Some(edit) = edit {
-            update_bindings(profile, &edit);
+        if let Some(edit) = &edit {
+            update_bindings(&mut profile, edit);
+        }
+        if let (None, false, Some(MacroEdit::Renamed(old, new))) = (&action, self.has_app_scope(), &edit)
+        {
+            self.rename_everywhere_macro(&profile, old, new);
+        } else {
+            self.edit_scoped(&d.id, &st, &before, profile, action);
+        }
+    }
+
+    fn rename_everywhere_macro(&mut self, edited: &Profile, old: &str, new: &str) {
+        if let Some(app) = app_with_own_macro(&self.list[self.current], new) {
+            self.rejected_edit = Some(format!(
+                "{app} has its own macro called {new}. Choose another name."
+            ));
+            return;
+        }
+        let mut next = self.list[self.current].clone();
+        rename_app_bindings(&mut next, old, new);
+        match apps::set_for(&mut next, &Scope::Everywhere, edited) {
+            Ok(()) => {
+                self.commit();
+                self.list[self.current] = next;
+                self.push();
+                self.commit();
+            }
+            Err(error) => self.rejected_edit = Some(error.to_string()),
         }
     }
 
     pub(super) fn device_status_line(&self, ui: &mut Ui, d: &Device) {
         let fallback = DeviceConfig::default();
-        let config = self.list[self.current]
+        let profile = self.selected_profile();
+        let config = profile
             .devices
             .get(&d.id)
             .unwrap_or(&fallback);
@@ -104,7 +134,9 @@ impl App {
         macros: &mut Vec<rigsy_core::protocol::dart::Macro>,
     ) -> Option<MacroEdit> {
         match self.tab {
-            Tab::Lighting => lighting::show(ui, &mut self.light, config, d.model.layout()),
+            Tab::Lighting => own_setting_row(ui, Setting::Lighting, |ui| {
+                lighting::show(ui, &mut self.light, config, d.model.layout())
+            }),
             Tab::Sensitivity if d.model.has_live_pointer() => {
                 live_pointer::show(ui, config, d, st, &self.list[self.current].name);
             }
@@ -114,15 +146,9 @@ impl App {
             Tab::Sensitivity => {
                 pointer::sensitivity(ui, config, st, d.model.slug.contains("wireless"))
             }
-            Tab::Buttons => self.lit = pointer::buttons(ui, config, macros),
-            Tab::Macros => return pointer::macros(ui, &mut self.macro_ui, macros),
-            Tab::Memory => {
-                let saved =
-                    matches!(&self.save_wait, Some((id, n)) if *id == d.id && st.saves > *n);
-                if pointer::onboard(ui, config, d, st, saved) {
-                    self.save_wait = Some((d.id.clone(), st.saves));
-                }
-            }
+            Tab::Buttons => self.lit = own_setting_row(ui, Setting::Buttons, |ui| pointer::buttons(ui, config, macros)),
+            Tab::Macros => return own_setting_row(ui, Setting::Macros, |ui| pointer::macros(ui, &mut self.macro_ui, macros)),
+            Tab::Memory => self.memory_controls(ui, d, st),
             Tab::Audio => {
                 if let Link::Blocked(why) | Link::Failed(why) = &st.link {
                     blocked(ui, &st.link, why);
@@ -131,9 +157,24 @@ impl App {
                 }
                 sound::show(ui, config, d, &self.sound.status());
             }
-            Tab::Equaliser => audio::equaliser(ui, config, d),
+            Tab::Equaliser => own_setting_row(ui, Setting::Equaliser, |ui| audio::equaliser(ui, config, d)),
         }
         None
+    }
+
+    fn memory_controls(&mut self, ui: &mut Ui, d: &Device, st: &Status) {
+        let saved = matches!(&self.save_wait, Some((id, n)) if *id == d.id && st.saves > *n);
+        let app = self.has_app_scope();
+        let profile = &mut self.list[self.current];
+        let mut config = profile.devices.get(&d.id).cloned().unwrap_or_default();
+        let old = config.clone();
+        if pointer::onboard(ui, &mut config, st, saved, app) {
+            d.save_onboard();
+            self.save_wait = Some((d.id.clone(), st.saves));
+        }
+        if old != config {
+            put_config(profile, &d.id, config);
+        }
     }
 }
 
@@ -146,13 +187,49 @@ fn update_bindings(profile: &mut Profile, edit: &MacroEdit) {
         for button in Button::ALL {
             let slot = bindings.get_mut(button);
             match (edit, &*slot) {
-                (MacroEdit::Renamed(old, new), Binding::Macro(n)) if n == old => {
-                    *slot = Binding::Macro(new.clone())
+                (MacroEdit::Renamed(old, new), Binding::Macro(name)) if name == old => {
+                    *slot = Binding::Macro(new.clone());
                 }
-                (MacroEdit::Deleted(old), Binding::Macro(n)) if n == old => {
-                    *slot = button.default_binding()
+                (MacroEdit::Deleted(old), Binding::Macro(name)) if name == old => {
+                    *slot = button.default_binding();
                 }
                 _ => {}
+            }
+        }
+    }
+}
+
+fn app_with_own_macro<'a>(profile: &'a Profile, name: &str) -> Option<&'a str> {
+    let mut apps = profile.app_settings.iter();
+    apps.find(|app| app.macros.iter().flatten().any(|item| item.name == name))
+        .map(|app| app.name.as_str())
+}
+
+fn rename_app_bindings(profile: &mut Profile, old: &str, new: &str) {
+    let binding = |name: &str| {
+        SettingValue::try_from(Binding::Macro(name.into())).expect("bindings are TOML values")
+    };
+    let old_binding = binding(old);
+    let new_binding = binding(new);
+    for app in &mut profile.app_settings {
+        if app.hidden_macros.remove(old) {
+            app.hidden_macros.insert(new.into());
+            continue;
+        }
+        if app.macros.iter().flatten().any(|item| item.name == old) {
+            continue;
+        }
+        for patch in app.devices.values_mut() {
+            let Some(buttons) = patch
+                .get_mut(Setting::Buttons.key())
+                .and_then(SettingValue::as_table_mut)
+            else {
+                continue;
+            };
+            for (_, binding) in buttons.iter_mut() {
+                if *binding == old_binding {
+                    *binding = new_binding.clone();
+                }
             }
         }
     }

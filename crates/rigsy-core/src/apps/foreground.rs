@@ -15,6 +15,22 @@ pub trait ForegroundSource: Send {
     fn available(&self) -> bool;
     fn drain(&mut self) -> Vec<ForegroundEvent>;
     fn suggestions(&self) -> Vec<AppInfo>;
+    fn recent(&self) -> Vec<AppInfo> {
+        self.suggestions()
+    }
+    fn running(&self) -> Vec<AppInfo> {
+        self.suggestions()
+    }
+}
+
+pub fn suggestible(exe: &str) -> bool {
+    !matches!(exe,
+        "rigsy.exe" | "rigsy-gui.exe" | "explorer.exe" | "dwm.exe"
+            | "applicationframehost.exe" | "shellexperiencehost.exe" | "shellhost.exe"
+            | "startmenuexperiencehost.exe" | "textinputhost.exe" | "searchhost.exe"
+            | "searchapp.exe" | "lockapp.exe" | "sndvol.exe" | "taskhostw.exe"
+            | "runtimebroker.exe" | "systemsettings.exe" | "gamebar.exe"
+            | "gamebarftserver.exe" | "gamebarpresencewriter.exe")
 }
 
 pub fn watch_foreground(start: Instant) -> Box<dyn ForegroundSource> {

@@ -10,6 +10,7 @@ pub use memory::onboard;
 
 use eframe::egui::{DragValue, Ui};
 use rigsy_core::{
+    apps::Setting,
     manager::Status,
     profile::{DeviceConfig, Pointer, PointerFields},
     protocol::dart::{PollRate, DPI_MAX, DPI_MIN, DPI_STEP},
@@ -18,16 +19,18 @@ use rigsy_core::{
 use crate::ui::parts::{
     button,
     device_controls::{colour_well, edit_on_release, name_control, number, setting, wide_setting},
-    drop_down, main_button, section_heading, slider_rail, switch, Row, SliderRail,
+    drop_down, main_button, section_heading, setting_row, slider_rail, switch, Row, SliderRail,
 };
 
 pub fn sensitivity(ui: &mut Ui, c: &mut DeviceConfig, st: &Status, wireless: bool) {
     section_heading(ui, "Sensitivity");
     let Some(pointer) = &mut c.pointer else {
-        if setting(
+        if setting_row(
             ui,
-            "Mouse settings",
-            "The mouse is using its stored DPI and polling rate.",
+            Row {
+                description: Some("The mouse is using its stored DPI and polling rate."),
+                ..Row::new("Mouse settings").for_setting(Setting::Dpi)
+            },
             |ui| main_button(ui, "Set DPI").clicked(),
         ) {
             c.pointer = Some(stored_pointer(st));
@@ -37,9 +40,11 @@ pub fn sensitivity(ui: &mut Ui, c: &mut DeviceConfig, st: &Status, wireless: boo
     };
     let before = pointer.clone();
     let on = pointer.stages.iter().filter(|stage| stage.enabled).count();
-    for index in 0..pointer.stages.len() {
-        ui.push_id(index, |ui| stage(ui, pointer, index, on));
-    }
+    crate::ui::parts::own_setting_row(ui, Setting::Dpi, |ui| {
+        for index in 0..pointer.stages.len() {
+            ui.push_id(index, |ui| stage(ui, pointer, index, on));
+        }
+    });
     polling(ui, pointer, wireless);
     if setting(
         ui,
@@ -130,6 +135,7 @@ fn stage_dpi(ui: &mut Ui, saved: u16, name: &str) -> Option<u16> {
         let field = ui.add(
             DragValue::new(value)
                 .range(bounds)
+                .clamp_existing_to_range(false)
                 .speed(f64::from(DPI_STEP))
                 .max_decimals(0)
                 .update_while_editing(false),
@@ -149,18 +155,27 @@ fn polling(ui: &mut Ui, pointer: &mut Pointer, wireless: bool) {
     } else {
         "Set how often the mouse reports to the PC."
     };
-    setting(ui, "Polling rate", description, |ui| {
-        let labels = PollRate::ALL.map(|rate| (rate, format!("{} Hz", rate.hz())));
-        let options = labels
-            .each_ref()
-            .map(|(rate, label)| (*rate, label.as_str()));
-        drop_down(ui, "Polling rate", &mut pointer.poll_rate, &options);
-    });
+    setting_row(
+        ui,
+        Row {
+            description: Some(description),
+            ..Row::new("Polling rate").for_setting(Setting::PollRate)
+        },
+        |ui| {
+            let labels = PollRate::ALL.map(|rate| (rate, format!("{} Hz", rate.hz())));
+            let options = labels
+                .each_ref()
+                .map(|(rate, label)| (*rate, label.as_str()));
+            drop_down(ui, "Polling rate", &mut pointer.poll_rate, &options);
+        },
+    );
     if wireless {
-        let value = setting(
+        let value = setting_row(
             ui,
-            "Low battery light",
-            "Show the warning light below this charge level.",
+            Row {
+                description: Some("Show the warning light below this charge level."),
+                ..Row::new("Low battery light").for_setting(Setting::LowBatteryWarning)
+            },
             |ui| {
                 number(
                     ui,
@@ -176,4 +191,13 @@ fn polling(ui: &mut Ui, pointer: &mut Pointer, wireless: bool) {
             pointer.low_battery_warning = value as u8;
         }
     }
+}
+#[test]
+fn opening_pointer_preserves_an_off_step_dpi() {
+    let ctx = eframe::egui::Context::default();
+    let mut result = None;
+    ctx.run_ui(eframe::egui::RawInput::default(), |ui| {
+        result = stage_dpi(ui, 1234, "Stage 1");
+    }).textures_delta.clear();
+    assert_eq!(result, None);
 }

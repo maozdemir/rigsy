@@ -91,7 +91,10 @@ pub fn set_for_with_everywhere(
             if let Some(config) = &mut after {
                 config.mark_pointer_fields(touched_pointer(id, touched));
             }
-            let after = settings::snapshot(after.as_ref());
+            let mut after = settings::snapshot(after.as_ref());
+            if touched.contains(&(id, Setting::SoundEngine)) {
+                after.entry(Setting::SoundEngine.key()).or_insert(Value::Boolean(false));
+            }
             let base = settings::snapshot(changed.devices.get(id));
             let patch = app.devices.entry(id.into()).or_default();
             for key in settings::keys() {
@@ -149,6 +152,10 @@ pub fn set_for_with_everywhere(
                 ));
             }
             app.macros = (!own.is_empty()).then_some(own);
+            app.hidden_macros = changed.macros.iter()
+                .filter(|base| !edited.macros.iter().any(|item| item.name == base.name))
+                .map(|base| base.name.clone())
+                .collect();
         }
         let (_, warnings) = resolve(&changed, entry(&changed, scope)?);
         for warning in warnings {

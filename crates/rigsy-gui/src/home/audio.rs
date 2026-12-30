@@ -27,8 +27,10 @@ pub(super) fn quick_audio(
         quick_monitor(rows, edits, config, st);
         count += 1;
     }
-    if let Some(muted) = st.mic_muted {
-        quick_mute(rows, edits, d, st, muted);
+    if let Some(muted) = config.headset.as_ref().and_then(|prefs| prefs.mic_muted).or(st.mic_muted) {
+        if let Some(next) = quick_mute(rows, edits, d, st, muted) {
+            config.headset.get_or_insert_with(Default::default).mic_muted = Some(next);
+        }
         count += 1;
     }
     if count == limit {
@@ -51,22 +53,18 @@ fn quick_monitor(
     st: &Status,
 ) {
     let mut prefs = config.headset.clone().unwrap_or_default();
-    let old = prefs.sidetone;
-    let edit = |ui: &mut Ui, setting: &mut Option<bool>| {
-        let mut on = setting.or(st.sidetone).unwrap_or(false);
-        if switch(ui, "Mic monitoring", &mut on).changed() {
-            *setting = Some(on);
-        }
-    };
-    rows.edit(
+    let shown = prefs.sidetone.or(st.sidetone).unwrap_or(false);
+    let mut on = shown;
+    rows.edit_with_undo(
         edits,
-        Row::new("Mic monitoring"),
-        &mut prefs.sidetone,
-        edit,
-        |setting| on_off(&setting.or(st.sidetone).unwrap_or(false)),
+        Row::new("Mic monitoring").for_setting(Setting::Sidetone),
+        &mut on,
+        |ui, value| { switch(ui, "Mic monitoring", value); },
+        on_off,
     );
-    if prefs.sidetone != old {
-        config.headset = (prefs != Default::default()).then_some(prefs);
+    if on != shown {
+        prefs.sidetone = Some(on);
+        config.headset = Some(prefs);
     }
 }
 
@@ -76,7 +74,7 @@ fn quick_mute(
     d: &Device,
     st: &Status,
     muted: bool,
-) {
+) -> Option<bool> {
     let writable = !st.audio_write_locked
         && !matches!(d.model.protocol, Protocol::Universal(_))
         && (abilities(d.model.protocol).mute || d.model.protocol == Protocol::QuadCast2S);
@@ -89,11 +87,11 @@ fn quick_mute(
         } else {
             None
         },
-        ..Row::new("Microphone")
+        ..Row::new("Microphone").for_setting(Setting::MicMute)
     };
     if writable {
         let mut next = muted;
-        rows.edit(
+        rows.edit_with_undo(
             edits,
             row,
             &mut next,
@@ -102,11 +100,10 @@ fn quick_mute(
             },
             label,
         );
-        if next != muted {
-            d.set_headset(Setting::MicMuted(next));
-        }
+        (next != muted).then_some(next)
     } else {
         rows.add(row, |ui| ui.label(label(&muted)));
+        None
     }
 }
 
@@ -123,11 +120,11 @@ fn quick_sound_engine(
         _ => None,
     };
     let old = prefs.clone();
-    rows.edit(
+    rows.edit_with_undo(
         edits,
         Row {
             disabled_reason: reason,
-            ..Row::new("Sound engine")
+            ..Row::new("Sound engine").for_setting(Setting::SoundEngine)
         },
         &mut prefs,
         |ui, prefs| {

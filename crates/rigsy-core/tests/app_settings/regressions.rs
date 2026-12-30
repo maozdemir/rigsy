@@ -1,4 +1,84 @@
 use super::*;
+
+#[test]
+fn returning_to_an_app_added_in_the_background_keeps_its_preview() {
+    let ms = Duration::from_millis;
+    for return_at in [200, 900] {
+        let mut profile = Profile::new("Default");
+        let mut controller = Controller::default();
+        controller.observe(&profile, Foreground::Rigsy, ms(0));
+        let game = apps::add(&mut profile, "Game", ["game.exe"]).unwrap();
+        let mut edited = apps::effective(&profile, &game).unwrap();
+        edited.devices.entry("headset".into()).or_default().headset = Some(profile::HeadsetPrefs {
+            sidetone: Some(true),
+            ..Default::default()
+        });
+        apps::set_for(&mut profile, &game, &edited).unwrap();
+        controller.set_edit_scope(Some(game.clone()));
+
+        let mut applied = apps::effective(&profile, &Scope::Everywhere).unwrap();
+        let mut transitions = Vec::new();
+        let mut apply = |controller: &mut Controller, at| {
+            let next = controller.effective_profile(&profile, ms(at)).unwrap();
+            if let Some(change) = apps::Transition::between(Some(&applied), next) {
+                applied = change.profile;
+                transitions.push(applied.clone());
+            }
+        };
+        apply(&mut controller, 100);
+        controller.observe(
+            &profile,
+            Foreground::App(apps::AppInfo::new("game.exe", "Game")),
+            ms(return_at),
+        );
+        for at in [return_at, return_at + 399, return_at + 400] {
+            apply(&mut controller, at);
+        }
+        assert_eq!(transitions, [edited], "return at {return_at} ms");
+    }
+}
+
+#[test]
+fn unrelated_app_edit_keeps_the_sound_engine_paused() {
+    let (mut profile, game) = profile_with_app();
+    let id = rigsy_core::engine::DEVICE;
+    profile.devices.entry(id.into()).or_default().sound = Some(profile::SoundPrefs {
+        paused: true,
+        surround: Some(true),
+        bass: Some(1.0),
+        ..Default::default()
+    });
+    let mut edited = apps::effective(&profile, &game).unwrap();
+    edited.devices.get_mut(id).unwrap().sound.as_mut().unwrap().bass = Some(1.3);
+    apps::set_for_settings(&mut profile, &game, &edited, &[(id, Setting::Bass)]).unwrap();
+    for scope in [&Scope::Everywhere, &game] {
+        let resolved = apps::effective(&profile, scope).unwrap();
+        let sound = resolved.devices[id].sound.as_ref().unwrap();
+        assert!(sound.paused);
+        assert!(!sound.for_engine().active());
+    }
+    assert!(!apps::is_own(&profile, &game, id, Setting::SoundEngine));
+    assert_eq!(profile.devices[id].sound.as_ref().unwrap().bass, Some(1.0));
+}
+
+#[test]
+fn deleting_an_inherited_macro_only_hides_it_in_that_app() {
+    let (mut profile, scope) = profile_with_app();
+    let item = rigsy_core::protocol::dart::Macro {
+        name: "Everywhere macro".into(),
+        repeat: Default::default(),
+        steps: Vec::new(),
+    };
+    profile.macros.push(item.clone());
+    let mut edited = apps::effective(&profile, &scope).unwrap();
+    edited.macros.clear();
+    apps::set_for_settings(&mut profile, &scope, &edited, &[("", Setting::Macros)]).unwrap();
+    assert!(apps::effective(&profile, &scope).unwrap().macros.is_empty());
+    assert!(apps::is_own(&profile, &scope, "", Setting::Macros));
+    assert_eq!(profile.macros, [item]);
+    apps::reset(&mut profile, &scope, "", Setting::Macros).unwrap();
+    assert_eq!(apps::effective(&profile, &scope).unwrap().macros, profile.macros);
+}
 use rigsy_core::protocol::dart::{Binding, Buttons, Macro};
 
 #[test]

@@ -14,9 +14,10 @@ pub(crate) mod settings;
 mod state;
 
 pub use edits::{set_for, set_for_settings, set_for_with_everywhere, EditError, EverywhereValue};
-pub use foreground::{watch_foreground, ForegroundEvent, ForegroundSource};
+pub use foreground::{suggestible, watch_foreground, ForegroundEvent, ForegroundSource};
 pub use settings::Setting;
 pub use state::{AppInfo, Controller, Foreground, Transition};
+pub use toml::Value as SettingValue;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct App {
@@ -30,6 +31,8 @@ pub struct App {
     /// Macros added or replaced by name in this app.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub macros: Option<Vec<Macro>>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub hidden_macros: BTreeSet<String>,
     #[serde(flatten)]
     pub extra: Table,
 }
@@ -69,7 +72,7 @@ impl App {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Scope {
     #[default]
     Everywhere,
@@ -116,6 +119,7 @@ fn resolve(profile: &Profile, app: Option<&App>) -> (Profile, Vec<String>) {
     };
     if let Some(app) = app {
         use crate::protocol::dart::{Binding, Button};
+        resolved.macros.retain(|item| !app.hidden_macros.contains(&item.name));
         for item in app.macros.iter().flatten() {
             if let Some(existing) = resolved.macros.iter_mut().find(|m| m.name == item.name) {
                 *existing = item.clone();
@@ -180,6 +184,20 @@ pub fn everywhere_value(profile: &Profile, device: &str, setting: Setting) -> Op
         return Value::try_from(&profile.macros).ok();
     }
     settings::snapshot(profile.devices.get(device)).remove(setting.key())
+        .or_else(|| (setting == Setting::SoundEngine).then_some(Value::Boolean(false)))
+}
+
+pub fn changed_settings(before: &Profile, after: &Profile) -> Vec<(String, Setting)> {
+    settings::changed(before, after)
+}
+
+pub fn restoration_suggestion(setting: Setting, status: &crate::manager::Status) -> Option<Value> {
+    hardware::suggestion(setting, Some(status))
+}
+
+pub fn parse_setting_value(text: &str) -> Result<Value, String> {
+    let mut values: Table = format!("value = {text}").parse::<Table>().map_err(|e| e.to_string())?;
+    values.remove("value").ok_or_else(|| "Choose an Everywhere value.".into())
 }
 
 /// Outer None means inherited. Inner None means the app explicitly clears this setting.
@@ -191,7 +209,11 @@ pub fn own_value(
 ) -> Option<Option<Value>> {
     let app = entry(profile, scope).ok()??;
     if setting == Setting::Macros {
-        return Some(Some(Value::try_from(app.macros.as_ref()?).ok()?));
+        return if app.macros.is_some() || !app.hidden_macros.is_empty() {
+            Some(Some(Value::try_from(app.macros.as_deref().unwrap_or_default()).ok()?))
+        } else {
+            None
+        };
     }
     app.devices
         .get(device)?
@@ -225,6 +247,7 @@ pub fn reset(
     change_app(profile, scope, |app| {
         if setting == Setting::Macros {
             app.macros = None;
+            app.hidden_macros.clear();
         } else if let Some(patch) = app.devices.get_mut(device) {
             patch.remove(setting.key());
             if patch.is_empty() {
@@ -246,6 +269,7 @@ fn clear_overrides(app: &mut App) {
         !patch.is_empty()
     });
     app.macros = None;
+    app.hidden_macros.clear();
 }
 
 /// Copy the source app's own settings. Copying Everywhere restores inheritance.
@@ -266,6 +290,7 @@ pub fn copy_from(profile: &mut Profile, destination: &Scope, source: &Scope) -> 
                 }
             }
             target.macros = source.macros;
+            target.hidden_macros = source.hidden_macros;
         }
     })
 }

@@ -237,6 +237,16 @@ pub fn save_profile(path: &Path, p: &Profile) -> Result<(), StoreError> {
         Err(source) if source.kind() == io::ErrorKind::NotFound => {}
         Err(source) => return Err(StoreError::Io { path: path.into(), source }),
     }
+    write_profile(path, p)
+}
+
+/// Writes a profile to the destination selected for export.
+pub fn export_profile(path: &Path, p: &Profile) -> Result<(), StoreError> {
+    p.validate().map_err(StoreError::Refused)?;
+    write_profile(path, p)
+}
+
+fn write_profile(path: &Path, p: &Profile) -> Result<(), StoreError> {
     if p.extra.is_empty() {
         return write(path, p);
     }

@@ -23,7 +23,7 @@ mod windows;
 mod windows_ui;
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     path::PathBuf,
     sync::{mpsc, Arc, Mutex},
     thread,
@@ -98,6 +98,7 @@ fn open_window(launch: lifecycle::Launch) -> anyhow::Result<Option<(Verified, bo
     let dir = Store::config_dir(config, demo)?;
     let pending_install = Arc::new(Mutex::new(None));
     let install_on_exit = pending_install.clone();
+    let app_scope = app_scope::AppScope::new(demo);
     eframe::run_native(
         "rigsy",
         window_options(),
@@ -105,6 +106,7 @@ fn open_window(launch: lifecycle::Launch) -> anyhow::Result<Option<(Verified, bo
             ui::install(&cc.egui_ctx);
             let mut app = App::new(
                 demo,
+                app_scope,
                 dir,
                 install_on_exit,
                 &cc.egui_ctx,
@@ -275,6 +277,7 @@ impl Running {
 
 struct App {
     manager: Manager,
+    app_scope: app_scope::AppScope,
     sound: rigsy_core::engine::Engine,
     pictures: pictures::Pictures,
     store: Store,
@@ -290,6 +293,9 @@ struct App {
     redo: Vec<Profile>,
     changed_at: Option<Instant>,
     problem: Option<String>,
+    rejected_edit: Option<String>,
+    save_errors: BTreeMap<String, String>,
+    settings_save_error: Option<String>,
     notice: Option<(String, bool, Instant)>,
     view: View,
     open_page: Option<String>,
@@ -339,5 +345,6 @@ fn seed_demo(p: &mut Profile) {
 }
 
 mod app;
+mod app_scope;
 mod device_page;
 mod window;

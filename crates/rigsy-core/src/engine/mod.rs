@@ -216,6 +216,10 @@ impl Engine {
     /// Stop the engine and give its worker time to restore Windows defaults.
     pub fn restore(&self, _profile: &Profile, timeout: Duration) {
         self.request_stop();
+        self.wait_for_stop(timeout);
+    }
+
+    fn wait_for_stop(&self, timeout: Duration) {
         let until = Instant::now() + timeout;
         while self.thread.as_ref().is_some_and(|worker| !worker.is_finished()) {
             let remaining = until.saturating_duration_since(Instant::now());
@@ -243,7 +247,8 @@ impl Engine {
     /// Stops the worker and waits for it to restore Windows sound.
     pub fn stop(&mut self) {
         self.request_stop();
-        if let Some(thread) = self.thread.take() {
+        self.wait_for_stop(Duration::from_millis(750));
+        if let Some(thread) = self.thread.take().filter(|thread| thread.is_finished()) {
             let _ = thread.join();
         }
     }

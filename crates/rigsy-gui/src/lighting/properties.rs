@@ -1,9 +1,9 @@
 use super::*;
-use rigsy_core::effects::Blend;
+use rigsy_core::{apps::Setting, effects::Blend};
 
 use crate::ui::parts::{
     device_controls::{colour_list, colour_well, number},
-    drop_down, Row,
+    drop_down, setting_row, Row,
 };
 
 pub(super) fn show(
@@ -21,13 +21,17 @@ pub(super) fn show(
         }
     });
     colours(ui, s, &mut layer.effect, layout);
-    percentage(ui, "Brightness", "", brightness);
+    percentage(
+        ui,
+        Row::new("Brightness").for_setting(Setting::Brightness),
+        brightness,
+    );
     movement(ui, &mut layer.effect);
     if !matches!(layer.effect, Effect::Paint { .. }) && layout.leds.len() > 1 {
         scope(ui, s, layer, layout);
     }
     disclosure(ui, "Layer mixing", |ui| {
-        percentage(ui, "Strength", "", &mut layer.opacity);
+        percentage(ui, Row::new("Strength"), &mut layer.opacity);
         setting(
             ui,
             "Mix with below",
@@ -127,12 +131,18 @@ fn movement(ui: &mut Ui, effect: &mut Effect) {
         | Effect::Wave { speed, .. }
         | Effect::Ripple { speed, .. }
         | Effect::Twinkle { speed, .. } => {
-            slider(ui, "Speed", "", speed, 0.0..=2.0, 0.01, " per s");
+            slider(ui, "Speed", "", speed, 0.0..=2.0, 0.01, " /s");
         }
         _ => {}
     }
     match effect {
         Effect::Wave { angle, .. } | Effect::Gradient { angle, .. } => {
+            let font = eframe::egui::TextStyle::Button.resolve(ui.style());
+            let degrees = if ui.fonts_mut(|fonts| fonts.has_glyph(&font, '°')) {
+                "°"
+            } else {
+                " deg"
+            };
             slider(
                 ui,
                 "Direction",
@@ -140,7 +150,7 @@ fn movement(ui: &mut Ui, effect: &mut Effect) {
                 angle,
                 0.0..=360.0,
                 1.0,
-                " deg",
+                degrees,
             );
         }
         _ => {}
@@ -153,7 +163,7 @@ fn size_and_amount(ui: &mut Ui, effect: &mut Effect) {
         Effect::Wave { width, .. } | Effect::Ripple { width, .. } => {
             slider(ui, "Width", "", width, 0.2..=3.0, 0.1, "");
         }
-        Effect::Twinkle { density, .. } => percentage(ui, "Amount", "", density),
+        Effect::Twinkle { density, .. } => percentage(ui, Row::new("Amount"), density),
         _ => {}
     }
 }
@@ -199,11 +209,11 @@ fn scope(ui: &mut Ui, s: &mut LightUi, layer: &mut Layer, layout: &Layout) {
     }
 }
 
-fn percentage(ui: &mut Ui, title: &str, text: &str, value: &mut f32) {
-    let mut pct = (*value * 100.0).round();
-    let old = pct;
-    slider(ui, title, text, &mut pct, 0.0..=100.0, 1.0, "%");
-    if pct != old {
+fn percentage(ui: &mut Ui, row: Row<'_>, value: &mut f32) {
+    let title = row.title;
+    let old = (*value * 100.0).round();
+    let pct = setting_row(ui, row, |ui| number(ui, title, old, 0.0..=100.0, 1.0, "%"));
+    if let Some(pct) = pct.filter(|&pct| pct != old) {
         *value = pct / 100.0;
     }
 }

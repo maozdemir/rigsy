@@ -1,12 +1,17 @@
 use super::*;
-use crate::ui::{icons::Icon, parts::*};
+#[cfg(test)]
+pub(crate) mod tests;
+use crate::{
+    lighting::{default_lights, lights_on, turn_on_lights},
+    ui::{icons::Icon, parts::*},
+};
 use rigsy_core::{
+    apps::Setting,
     engine,
     layout::Body,
     profile::Pointer,
     protocol::{
         dart::{DPI_MAX, DPI_MIN, DPI_STEP},
-        headset::Setting,
         hidpp::DpiValue,
         Protocol,
     },
@@ -45,23 +50,25 @@ impl App {
             })
             .collect();
         let sound = self.sound.status();
-        let profile = &mut self.list[self.current];
+        let before = self.selected_profile();
         let selected = device_grid(ui, &panels, |index, controls| {
             let (device, status) = &connected[index];
-            let before = profile.devices.get(&device.id).cloned().unwrap_or_default();
-            let mut config = before.clone();
-            controls.with_id((&profile.name, &device.id), |controls| {
-                quick_controls(
-                    controls,
-                    &mut self.home_edits,
-                    &mut config,
-                    device,
-                    status,
-                    &sound,
-                );
+            let mut config = before.devices.get(&device.id).cloned().unwrap_or_default();
+            let action = controls.with_ui(|ui| {
+                self.scope_rows(ui, &device.id, |app, ui| {
+                    QuickControls::show(ui, |controls| controls.with_id((&before.name, &device.id), |controls| {
+                        quick_controls(controls, &mut app.home_edits, &mut config, device, status, &sound);
+                    }));
+                }).1
             });
-            if config != before {
-                put_config(profile, &device.id, config);
+            let changed = before.devices.get(&device.id)
+                .map_or(config != DeviceConfig::default(), |old| *old != config);
+            if changed || action.is_some() {
+                let mut edited = before.clone();
+                if changed {
+                    put_config(&mut edited, &device.id, config);
+                }
+                self.edit_scoped(&device.id, status, &before, edited, action);
             }
         });
         if let Some(index) = selected {
@@ -125,8 +132,11 @@ fn quick_controls(
 ) {
     let mut remaining = 3;
     if d.model.has_live_pointer() {
-        live_dpi(rows, edits, config, d, st);
+        live_dpi(rows, edits, config, st);
         remaining -= 1;
+        if crate::live_pointer::quick_rate(rows, edits, config, &st.live_pointer) {
+            remaining -= 1;
+        }
     } else if d.model.has_pointer_settings() {
         stage_dpi(rows, edits, config, st);
         remaining -= 1;
@@ -142,7 +152,7 @@ fn quick_controls(
 fn quick_lights(rows: &mut QuickControls<'_>, edits: &mut RowEdit, config: &mut DeviceConfig) {
     rows.edit(
         edits,
-        Row::new("Lighting"),
+        Row::new("Lighting").for_setting(Setting::Lighting),
         &mut config.lighting,
         toggle_lights,
         light_label,
@@ -164,9 +174,9 @@ fn quick_lights(rows: &mut QuickControls<'_>, edits: &mut RowEdit, config: &mut 
         disabled_reason: config
             .lighting
             .as_ref()
-            .filter(|lights| !lights.layers.iter().any(|layer| layer.enabled))
+            .filter(|lights| !lights_on(lights))
             .map(|_| "Turn on lighting first."),
-        ..Row::new("Brightness")
+        ..Row::new("Brightness").for_setting(Setting::Brightness)
     };
     rows.edit(edits, row, &mut config.lighting, edit, |value| {
         value.as_ref().map_or_else(
@@ -190,7 +200,7 @@ fn toggle_lights(ui: &mut Ui, value: &mut Option<Lighting>) {
                     default_lights()
                 } else {
                     Lighting {
-                        brightness: 0.0,
+                        off: true,
                         ..Lighting::default()
                     }
                 }
@@ -198,35 +208,21 @@ fn toggle_lights(ui: &mut Ui, value: &mut Option<Lighting>) {
         }
         return;
     };
-    let has_effect = lights.layers.iter().any(|layer| layer.enabled);
-    let mut on = lights.brightness > 0.0 && has_effect;
+    let mut on = lights_on(lights);
     if !switch(ui, "Lighting", &mut on).changed() {
         return;
     }
-    let id = ui.make_persistent_id("last brightness");
     if on {
-        if !has_effect {
-            *lights = default_lights();
-        }
-        lights.brightness = ui.data(|data| data.get_temp::<f32>(id)).unwrap_or(1.0);
+        turn_on_lights(lights);
     } else {
-        ui.data_mut(|data| data.insert_temp(id, lights.brightness));
-        lights.brightness = 0.0;
+        lights.off = true;
     }
-}
-
-fn default_lights() -> Lighting {
-    Lighting::single(Effect::preset("solid", &[Rgb(255, 180, 107)]).expect("solid preset"))
 }
 
 fn light_label(value: &Option<Lighting>) -> String {
     match value {
         None => "Set on device",
-        Some(lights)
-            if lights.brightness > 0.0 && lights.layers.iter().any(|layer| layer.enabled) =>
-        {
-            "On"
-        }
+        Some(lights) if lights_on(lights) => "On",
         Some(_) => "Off",
     }
     .into()
@@ -245,16 +241,20 @@ fn stage_dpi(
         .unwrap_or(0);
     let before = config.pointer.clone();
     rows.with_id(stage, |rows| {
-        rows.edit(
+        rows.edit_with_undo(
             edits,
-            Row::new("DPI"),
+            Row::new("DPI").for_setting(Setting::Dpi),
             &mut config.pointer,
             |ui, pointer| {
                 if let Some(p) = pointer {
-                    if let Some(slot) = p.stages.get_mut(stage).filter(|slot| slot.enabled) {
-                        edit_stage_dpi(ui, &mut slot.dpi);
+                    if let Some(slot) = p.stages.get_mut(stage) {
+                        if let Some(dpi) = edit_stage_dpi(ui, slot.dpi) {
+                            slot.dpi = dpi;
+                            slot.enabled = true;
+                            p.active_stage = stage;
+                        }
                     } else {
-                        ui.label("Stage is off");
+                        ui.label("Stage unavailable");
                     }
                 } else if button(ui, "Set DPI")
                     .on_hover_text("Set DPI in this profile")
@@ -274,15 +274,22 @@ fn stage_dpi(
             },
         );
     });
+    if let (Some(old), Some(new)) = (&before, &mut config.pointer) {
+        if old != new && stage < new.stages.len() {
+            // Undo gives the DPI back without moving the mouse to another stage.
+            new.active_stage = stage;
+            new.stages[stage].enabled = true;
+        }
+    }
     config.dpi_edited(before.as_ref());
 }
 
-fn edit_stage_dpi(ui: &mut Ui, dpi: &mut u16) {
+fn edit_stage_dpi(ui: &mut Ui, dpi: u16) -> Option<u16> {
     let step = i32::from(DPI_STEP);
     let range = i32::from(DPI_MIN)..=i32::from(DPI_MAX);
-    if let Some(value) = stepped_slider_value(ui, "DPI", i32::from(*dpi), range, step) {
-        *dpi = ((((value + step / 2) / step) * step) as u16).clamp(DPI_MIN, DPI_MAX);
-    }
+    stepped_slider_value(ui, "DPI", i32::from(dpi), range, step)
+        .map(|value| ((((value + step / 2) / step) * step) as u16).clamp(DPI_MIN, DPI_MAX))
+        .filter(|&value| value != dpi)
 }
 
 fn stored_pointer(st: &Status, stage: usize) -> Pointer {
@@ -300,14 +307,15 @@ fn live_dpi(
     rows: &mut QuickControls<'_>,
     edits: &mut RowEdit,
     config: &mut DeviceConfig,
-    d: &Device,
     st: &Status,
 ) {
     let live = &st.live_pointer;
     let Some((current, choices)) = live.dpi.zip(live.choices.as_ref()) else {
         return;
     };
-    let mut values = vec![current];
+    let mut prefs = config.live_pointer.unwrap_or_default();
+    let shown = prefs.dpi.unwrap_or(current);
+    let mut values = vec![current, shown];
     for choice in &choices.values {
         match *choice {
             DpiValue::Single(dpi) => values.push(dpi),
@@ -323,24 +331,18 @@ fn live_dpi(
         .into_iter()
         .zip(labels.iter().map(String::as_str))
         .collect();
-    let mut prefs = config.live_pointer.unwrap_or_default();
-    let old = prefs;
-    let edit = |ui: &mut Ui, desired: &mut Option<u16>| {
-        let mut dpi = current;
-        if drop_down(ui, "DPI", &mut dpi, &options).changed() {
-            if *desired == Some(dpi) {
-                d.retry_live_pointer(rigsy_core::profile::LivePointer {
-                    dpi: Some(dpi),
-                    interval_ms: None,
-                });
-            }
-            *desired = Some(dpi);
-        }
-    };
-    rows.edit(edits, Row::new("DPI"), &mut prefs.dpi, edit, |dpi| {
-        format!("{} DPI", dpi.unwrap_or(current))
-    });
-    if prefs != old {
-        config.live_pointer = (prefs.dpi.is_some() || prefs.interval_ms.is_some()).then_some(prefs);
+    let mut dpi = shown;
+    rows.edit_with_undo(
+        edits,
+        Row::new("DPI").for_setting(Setting::LiveDpi),
+        &mut dpi,
+        |ui, dpi| {
+            drop_down(ui, "DPI", dpi, &options);
+        },
+        |dpi| format!("{dpi} DPI"),
+    );
+    if dpi != shown {
+        prefs.dpi = Some(dpi);
+        config.live_pointer = Some(prefs);
     }
 }

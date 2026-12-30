@@ -6,14 +6,18 @@ pub mod device_controls;
 mod edit;
 mod feedback;
 mod navigation;
+mod own_value;
 mod rows;
+mod scope;
 mod slider;
 
 pub use controls::*;
 pub use edit::*;
 pub use feedback::*;
 pub use navigation::*;
+pub use own_value::*;
 pub use rows::*;
+pub use scope::*;
 pub use slider::*;
 
 use super::palette::Palette;

@@ -1,6 +1,5 @@
 use crate::ui::parts::{
-    button, device_controls::notice, drop_down, section_heading, setting_row, trailing_row, Row,
-    Severity, DROP_DOWN_WIDTH,
+    button, drop_down, section_heading, setting_row, trailing_row, Row, DROP_DOWN_WIDTH,
 };
 use eframe::egui::Ui;
 use rigsy_core::{
@@ -38,13 +37,6 @@ pub fn buttons(ui: &mut Ui, c: &mut DeviceConfig, macros: &[Macro]) -> Option<Bu
         }
     }
     reset(ui, &mut bindings);
-    if !bindings.has_left_click() {
-        notice(
-            ui,
-            Severity::Error,
-            "Not applied. Keep Left click on at least one button.",
-        );
-    }
     if c.buttons.is_some() || bindings != Buttons::default() {
         c.buttons = Some(bindings);
     }

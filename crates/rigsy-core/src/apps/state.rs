@@ -106,9 +106,21 @@ impl Controller {
             self.leaving_edit = false;
             let returning = matches!(&foreground, Foreground::App(app) if self.active.as_ref()
                 .is_some_and(|exe| matching(profile, exe) == matching(profile, &app.exe)));
-            if !returning {
-                self.active = None;
-                self.lost_since = None;
+            match &foreground {
+                Foreground::App(app)
+                    if self.edit_scope.as_ref().is_some_and(|scope| {
+                        *scope != Scope::Everywhere && *scope == matching(profile, &app.exe)
+                    }) =>
+                {
+                    // The editor already applies this app, including on its first return.
+                    self.active = Some(app.exe.clone());
+                    self.lost_since = None;
+                }
+                _ if !returning => {
+                    self.active = None;
+                    self.lost_since = None;
+                }
+                _ => {}
             }
         }
         self.foreground = foreground;
@@ -152,6 +164,23 @@ impl Controller {
         self.active
             .as_ref()
             .map_or(Scope::Everywhere, |exe| matching(profile, exe))
+    }
+
+    /// Next dwell or grace deadline after the caller has advanced the controller.
+    pub fn next_check(&self, profile: &Profile, now: Duration) -> Option<Duration> {
+        if self.foreground.holds_settings() {
+            return None;
+        }
+        let dwell = match &self.foreground {
+            Foreground::App(app) if self.active.as_ref() != Some(&app.exe)
+                && matching(profile, &app.exe) != Scope::Everywhere =>
+            {
+                Some(self.foreground_since + DWELL)
+            }
+            _ => None,
+        };
+        [dwell, self.lost_since.map(|lost| lost + GRACE)]
+            .into_iter().flatten().filter(|&deadline| deadline > now).min()
     }
 
     /// Resolve what should be applied through the existing device and sound diffing.

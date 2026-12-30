@@ -13,12 +13,7 @@ impl App {
         let mut picked = self.current;
         let can_undo = !self.undo.is_empty() || self.changed_at.is_some();
         let changed = header_controls(ui, &choices, &mut picked, can_undo, !self.redo.is_empty());
-        if let Some(problem) = self.problem.as_deref().or_else(|| self.save_error()) {
-            ui.add(egui::Label::new(
-                egui::RichText::new("Save failed").color(Palette::of(ui).bad),
-            ))
-            .on_hover_text(problem);
-        } else if self.changed_at.is_some() {
+        if self.problem.is_none() && self.changed_at.is_some() {
             ui.weak("Saving...");
         }
         match changed {
@@ -29,13 +24,36 @@ impl App {
         }
     }
 
-    pub(super) fn save_error(&self) -> Option<&str> {
-        self.notice.as_ref().and_then(|(message, bad, _)| {
-            (*bad
-                && (message.starts_with("Not saved.")
-                    || message.starts_with("Settings not saved.")))
-            .then_some(message.as_str())
-        })
+    pub(super) fn banners(&mut self, ui: &mut Ui) {
+        for reason in [&self.problem, &self.rejected_edit].into_iter().flatten() {
+            info_note(ui, Severity::Error, &format!("Not applied. {reason}"));
+        }
+        for reason in self.save_errors.values().chain(&self.settings_save_error) {
+            info_note(ui, Severity::Error, &format!("Not saved. {reason}"));
+        }
+        if !self.app_scope.warnings.is_empty() {
+            info_note(ui, Severity::Warning, &self.app_scope.warnings.join("\n"));
+        }
+        if let Some((message, bad, _)) = &self.notice {
+            if *bad {
+                if info_bar(ui, Severity::Error, message, None).dismissed {
+                    self.notice = None;
+                }
+            } else {
+                ui.weak(message);
+            }
+        }
+        if let Some(problem) = &self.settings_problem {
+            info_note(ui, Severity::Warning, problem);
+        }
+        if let Some(updates) = &mut self.updates {
+            updates.banner(ui);
+        }
+        if let Some(warning) = self.sound.status().output_warning {
+            info_note(ui, Severity::Warning, warning);
+        }
+        #[cfg(windows)]
+        self.startup_notice(ui);
     }
 }
 

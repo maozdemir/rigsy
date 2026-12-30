@@ -384,4 +384,5 @@ fn takeover_waits_then_recovers_without_a_preference_change() {
 }
 
 mod lifecycle;
+mod shutdown;
 mod output_restore;

@@ -3,6 +3,7 @@ use super::*;
 impl App {
     pub(super) fn new(
         demo: bool,
+        app_scope: app_scope::AppScope,
         dir: PathBuf,
         install_on_exit: Arc<Mutex<Option<Verified>>>,
         ctx: &egui::Context,
@@ -16,11 +17,11 @@ impl App {
             startup.settings_problem.is_some(), &mut startup.problems,
         );
         startup.select();
-        Self::with_profiles(demo, store, startup, install_on_exit, ctx, #[cfg(windows)] desktop)
+        Self::with_profiles(demo, app_scope, store, startup, install_on_exit, ctx, #[cfg(windows)] desktop)
     }
 
     fn with_profiles(
-        demo: bool, store: Store, startup: LoadedProfiles,
+        demo: bool, app_scope: app_scope::AppScope, store: Store, startup: LoadedProfiles,
         install_on_exit: Arc<Mutex<Option<Verified>>>, ctx: &egui::Context,
         #[cfg(windows)] desktop: Option<windows::Desktop>,
     ) -> Self {
@@ -34,14 +35,13 @@ impl App {
             }
             manager
         };
-        manager.apply(&list[current]);
         let sound = rigsy_core::engine::Engine::start(demo);
-        sound.apply(&list[current]);
         let pictures = pictures::Pictures::new(demo);
         let updates = updates::Updates::new(demo, settings.check_updates, ctx);
         settings_page::apply_theme(ctx, settings.theme);
         App {
             manager,
+            app_scope,
             sound,
             pictures,
             store,
@@ -55,6 +55,9 @@ impl App {
             redo: Vec::new(),
             changed_at: None,
             problem: None,
+            rejected_edit: None,
+            save_errors: BTreeMap::new(),
+            settings_save_error: None,
             notice: (!problems.is_empty()).then(|| (problems.join("\n"), true, Instant::now())),
             view: View::Home,
             open_page: None,
@@ -86,7 +89,7 @@ impl App {
         self.updates = None;
         self.commit();
         // An app's settings never stay behind on the devices.
-        self.sound.restore(&self.saved, Duration::from_millis(750));
+        self.sound.request_stop();
         self.manager.shutdown();
         self.sound.stop();
     }
@@ -100,8 +103,9 @@ impl App {
         match self.list[self.current].validate() {
             Ok(()) => {
                 self.problem = None;
-                self.manager.apply(&self.list[self.current]);
-                self.sound.apply(&self.list[self.current]);
+                self.rejected_edit = None;
+                self.app_scope.profile_changed(&self.list[self.current]);
+                self.update_scope();
             }
             Err(e) => self.problem = Some(e),
         }
@@ -111,23 +115,35 @@ impl App {
     pub(super) fn commit(&mut self) {
         self.changed_at = None;
         let now = self.list[self.current].clone();
-        if now == self.saved || self.problem.is_some() {
+        if self.problem.is_some() || (now == self.saved && !self.save_errors.contains_key(&now.name)) {
             return;
         }
-        match self.store.save(&now) {
-            Ok(()) => {
-                self.undo.push(std::mem::replace(&mut self.saved, now));
-                if self.undo.len() > 100 {
-                    self.undo.remove(0);
-                }
-                self.redo.clear();
+        if self.save_profile_at(self.current) && now != self.saved {
+            self.undo.push(std::mem::replace(&mut self.saved, now));
+            if self.undo.len() > 100 {
+                self.undo.remove(0);
             }
-            Err(e) => self.say(format!("Not saved. {e}"), true),
+            self.redo.clear();
+        }
+    }
+
+    pub(super) fn save_profile_at(&mut self, index: usize) -> bool {
+        let profile = &self.list[index];
+        match self.store.save(profile) {
+            Ok(()) => {
+                self.save_errors.remove(&profile.name);
+                true
+            }
+            Err(error) => {
+                self.save_errors.insert(profile.name.clone(), error.to_string());
+                false
+            }
         }
     }
 
     pub(super) fn step_history(&mut self, back: bool) {
         self.commit();
+        self.clear_scope_edit();
         self.home_edits = Default::default();
         let (from, to) = if back {
             (&mut self.undo, &mut self.redo)
@@ -138,9 +154,7 @@ impl App {
         to.push(std::mem::replace(&mut self.saved, p.clone()));
         self.list[self.current] = p;
         self.push();
-        if let Err(e) = self.store.save(&self.saved) {
-            self.say(format!("Not saved. {e}"), true);
-        }
+        self.save_profile_at(self.current);
     }
 
     pub(super) fn switch(&mut self, to: usize) {
@@ -151,6 +165,7 @@ impl App {
             self.list[self.current] = self.saved.clone();
         }
         self.current = to;
+        self.select_scope(rigsy_core::apps::Scope::Everywhere);
         self.saved = self.list[to].clone();
         self.undo.clear();
         self.redo.clear();
@@ -171,9 +186,7 @@ impl App {
         if self.settings_problem.is_some() {
             return;
         }
-        if let Err(e) = self.store.save_settings(&self.settings) {
-            self.say(format!("Settings not saved. {e}"), true);
-        }
+        self.settings_save_error = self.store.save_settings(&self.settings).err().map(|e| e.to_string());
     }
 
     pub(super) fn follow(&mut self) {
@@ -229,11 +242,14 @@ impl App {
         match self.store.rename(&mut self.list[i], &to) {
             Ok(()) => {
                 let new = self.list[i].name.clone();
+                self.save_errors.remove(&old);
                 if i == self.current {
                     // Undoing past a rename would bring the old file back.
                     self.saved = self.list[i].clone();
                     self.undo.clear();
                     self.redo.clear();
+                    self.select_scope(rigsy_core::apps::Scope::Everywhere);
+                    self.push();
                 }
                 if self.chosen == old {
                     self.chosen = new.clone();
@@ -250,6 +266,7 @@ impl App {
         match self.store.delete(&self.list[i].name) {
             Ok(()) => {
                 let gone = self.list.remove(i);
+                self.save_errors.remove(&gone.name);
                 if i < self.current {
                     self.current -= 1;
                 } else if i == self.current {

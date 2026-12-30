@@ -95,7 +95,10 @@ impl App {
         section_heading(ui, "Profiles");
         self.settings.follow_apps = self.settings_edits.setting(
             ui,
-            Row::new("Switch when a listed app is running"),
+            Row {
+                description: Some("This switches the whole profile. The Settings for bar changes individual values for the foreground app."),
+                ..Row::new("Switch when a listed app is running")
+            },
             self.settings.follow_apps,
             |ui, value| switch_value(ui, "Switch when a listed app is running", value),
             on_off,

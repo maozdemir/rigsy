@@ -1,4 +1,5 @@
 use eframe::egui::{self, Id, Ui};
+use rigsy_core::apps::{Setting, SettingValue};
 use std::any::Any;
 
 use super::{labelled_control, setting_content, slider_step, switch, ChangedRow, Row, SliderValue};
@@ -8,6 +9,7 @@ use super::{labelled_control, setting_content, slider_step, switch, ChangedRow, 
 pub struct RowEdit {
     changed: ChangedRow,
     values: Option<Box<dyn Any + Send + Sync>>,
+    overrides: Option<Vec<(Setting, SettingValue)>>,
 }
 
 impl RowEdit {
@@ -15,6 +17,7 @@ impl RowEdit {
         &mut self,
         ui: &mut Ui,
         id: Id,
+        setting: Option<Setting>,
         old: T,
         next: T,
         label: impl FnOnce(&T) -> String,
@@ -26,6 +29,7 @@ impl RowEdit {
         if old != next {
             self.changed.record(id, label(&old), now);
             self.values = Some(Box::new((old, next.clone())));
+            self.overrides = setting.and_then(|_| super::scoped_overrides(ui));
         } else if let Some((before, _)) = self
             .values
             .as_ref()
@@ -33,7 +37,12 @@ impl RowEdit {
             .filter(|(_, after)| after == &next && self.changed.previous(id, now).is_some())
         {
             if self.changed.show(ui, id, now) {
-                return before.clone();
+                let before = before.clone();
+                self.values = None;
+                if let Some(previous) = self.overrides.take() {
+                    super::undo_scoped(ui, previous);
+                }
+                return before;
             }
         }
         next
@@ -54,7 +63,7 @@ impl RowEdit {
         let mut next = value.clone();
         setting_content(ui, row, |ui, row| {
             labelled_control(ui, row, |ui| control(ui, &mut next));
-            self.track(ui, id, value, next, label)
+            self.track(ui, id, row.setting, value, next, label)
         })
     }
 }
@@ -84,14 +93,17 @@ pub fn stepped_slider_value(
     step: i32,
 ) -> Option<i32> {
     let id = ui.make_persistent_id(name);
-    let draft = ui.data(|data| data.get_temp::<i32>(id));
+    let frame = ui.ctx().cumulative_frame_nr();
+    let draft = ui.data(|data| data.get_temp::<(u64, i32, i32)>(id))
+        .filter(|(last, saved, _)| frame <= last + 1 && *saved == value)
+        .map(|(_, _, draft)| draft);
     let mut edit = SliderValue::from_draft(draft);
     let next = slider_step(ui, name, value, range, &mut edit, step);
     ui.data_mut(|data| match edit.draft() {
         Some(draft) => {
-            data.insert_temp(id, draft);
+            data.insert_temp(id, (frame, value, draft));
         }
-        None => data.remove::<i32>(id),
+        None => data.remove::<(u64, i32, i32)>(id),
     });
     next
 }

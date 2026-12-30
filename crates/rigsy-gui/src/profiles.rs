@@ -1,11 +1,30 @@
 use eframe::egui::{self, Ui};
-use rigsy_core::profile::{read_profile, write, Profile, Store};
+use rigsy_core::profile::{export_profile, read_profile, Profile, Store};
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
 };
 
 use crate::ui::{icons::Icon, parts::*};
+
+#[test]
+fn export_preserves_newer_fields_from_a_loaded_profile() {
+    let dir = std::env::temp_dir().join(format!("rigsy-export-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("source.toml");
+    let exported = dir.join("exported.toml");
+    std::fs::write(&source, "name = 'Game'\n[devices.mouse.lighting]\nbrightness = 0.4\nlayers = []\nfuture_setting = 17\n")
+        .unwrap();
+    std::fs::write(&exported, "Existing export destination").unwrap();
+    let profile = read_profile(&source).unwrap();
+    let result = FileDialog::Export(profile).finish(&exported, &[]);
+    let contents = std::fs::read_to_string(&exported).unwrap();
+    std::fs::remove_file(source).unwrap();
+    std::fs::remove_file(exported).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+    assert!(matches!(result, Action::Say(_, false)));
+    assert!(contents.contains("future_setting = 17"), "{contents}");
+}
 
 #[derive(Default)]
 pub struct ProfilesUi {
@@ -55,7 +74,7 @@ impl FileDialog {
                 }
                 Err(e) => Action::Say(e.to_string(), true),
             },
-            Self::Export(profile) => match write(path, &profile) {
+            Self::Export(profile) => match export_profile(path, &profile) {
                 Ok(()) => Action::Say(format!("Exported to {}.", path.display()), false),
                 Err(e) => Action::Say(e.to_string(), true),
             },
@@ -103,8 +122,8 @@ pub fn show(
         let result = ui
             .push_id(egui::IdSalt::new(&profile.name), |ui| {
                 let name = profile.name.clone();
-                full_row(ui, &name, |ui| {
-                    let action = profile_row(
+                let action = full_row(ui, &name, |ui| {
+                    profile_row(
                         ui,
                         state,
                         profile,
@@ -112,12 +131,10 @@ pub fn show(
                         index == current,
                         count,
                         &copies[index],
-                    );
-                    ui.indent("profile apps", |ui| {
-                        profile_apps(ui, state, profile, running)
-                    });
-                    action
-                })
+                    )
+                });
+                ui.indent("profile apps", |ui| profile_apps(ui, state, profile, running));
+                action
             })
             .inner;
         action = result.or(action);

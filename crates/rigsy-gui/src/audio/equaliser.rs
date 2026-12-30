@@ -16,7 +16,7 @@ pub fn equaliser(ui: &mut Ui, config: &mut DeviceConfig, device: &Device) {
     let st = device.status();
     let reason = unavailable(&st);
     let Some(curve) = config.headset.as_ref().and_then(|h| h.equalizer) else {
-        let row = audio_row("Headset curve", "The headset does not report its curve. Setting it here starts from flat and replaces all ten bands.", reason);
+        let row = audio_row(Row::new("Headset curve"), "The headset does not report its curve. Setting it here starts from flat and replaces all ten bands.", reason);
         if setting_row(ui, row, |ui| main_button(ui, "Set equaliser").clicked()) {
             config
                 .headset
@@ -28,7 +28,7 @@ pub fn equaliser(ui: &mut Ui, config: &mut DeviceConfig, device: &Device) {
     let mut updated = curve;
     preset(ui, &mut updated, reason);
     let row = audio_row(
-        "Band gains",
+        Row::new("Band gains"),
         "Gains are in decibels. Large boosts can distort at high volume.",
         reason,
     );
@@ -39,7 +39,7 @@ pub fn equaliser(ui: &mut Ui, config: &mut DeviceConfig, device: &Device) {
     });
     if setting_row(
         ui,
-        audio_row("Reset", "Set every band to zero.", reason),
+        audio_row(Row::new("Reset"), "Set every band to zero.", reason),
         |ui| button(ui, "Reset").clicked(),
     ) {
         updated = CURVES[0].1;
@@ -47,7 +47,7 @@ pub fn equaliser(ui: &mut Ui, config: &mut DeviceConfig, device: &Device) {
     let release = setting_row(
         ui,
         audio_row(
-            "Headset control",
+            Row::new("Headset control"),
             "Stop setting the curve in this profile. The headset keeps the last curve.",
             reason,
         ),
@@ -63,7 +63,11 @@ pub fn equaliser(ui: &mut Ui, config: &mut DeviceConfig, device: &Device) {
 fn preset(ui: &mut Ui, updated: &mut [f32; 10], reason: Option<&str>) {
     setting_row(
         ui,
-        audio_row("Curve", "Choose a preset for all ten bands.", reason),
+        audio_row(
+            Row::new("Curve"),
+            "Choose a preset for all ten bands.",
+            reason,
+        ),
         |ui| {
             let mut selected = curve_name(updated);
             let mut options: Vec<_> = CURVES.iter().map(|(name, _)| (*name, *name)).collect();
@@ -130,6 +134,7 @@ fn band(ui: &mut Ui, gain: &mut f32, name: &str, width: f32) -> (egui::Rect, boo
                 [width.min(58.0), 28.0],
                 DragValue::new(gain)
                     .range(-GAIN_MAX..=GAIN_MAX)
+                    .clamp_existing_to_range(false)
                     .speed(0.1)
                     .fixed_decimals(1)
                     .update_while_editing(false),
@@ -146,4 +151,13 @@ fn band(ui: &mut Ui, gain: &mut f32, name: &str, width: f32) -> (egui::Rect, boo
         },
     )
     .inner
+}
+#[test]
+fn opening_headset_equaliser_preserves_off_step_gains() {
+    let ctx = egui::Context::default();
+    let mut changed = None;
+    ctx.run_ui(egui::RawInput::default(), |ui| {
+        changed = edit_on_release(ui, "Equaliser gains", [1.3; 10], bands);
+    }).textures_delta.clear();
+    assert_eq!(changed, None);
 }

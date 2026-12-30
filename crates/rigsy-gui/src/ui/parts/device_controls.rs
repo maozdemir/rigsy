@@ -71,17 +71,18 @@ where
     T: Copy + PartialEq + Send + Sync + 'static,
 {
     let id = ui.make_persistent_id(("draft", name));
+    let frame = ui.ctx().cumulative_frame_nr();
     let draft = ui
         .data_mut(|data| {
-            let draft = data.get_temp::<(T, T)>(id);
-            data.remove::<(T, T)>(id);
+            let draft = data.get_temp::<(u64, T, T)>(id);
+            data.remove::<(u64, T, T)>(id);
             draft
         })
-        .filter(|(original, _)| *original == saved);
-    let mut value = draft.map_or(saved, |(_, value)| value);
+        .filter(|(last, original, _)| frame <= last + 1 && *original == saved);
+    let mut value = draft.map_or(saved, |(_, _, value)| value);
     let (changed, held) = edit(ui, &mut value);
     if held && ui.is_enabled() {
-        ui.data_mut(|data| data.insert_temp(id, (saved, value)));
+        ui.data_mut(|data| data.insert_temp(id, (frame, saved, value)));
         return None;
     }
     let released = ui.input(|input| input.pointer.primary_released());
@@ -98,7 +99,11 @@ pub fn number(
     suffix: &str,
 ) -> Option<f32> {
     edit_on_release(ui, name, value, |ui, candidate| {
-        let field_width = if suffix.is_empty() { 60.0 } else { 76.0 };
+        let field_width = match suffix {
+            "" => 60.0,
+            " /s" => 90.0,
+            _ => 76.0,
+        };
         let gap = ui.spacing().item_spacing.x;
         let rail_width = slider_width(ui, field_width);
         ui.allocate_ui_with_layout(
@@ -118,6 +123,7 @@ pub fn number(
                     [field_width, 32.0],
                     egui::DragValue::new(candidate)
                         .range(range.clone())
+                        .clamp_existing_to_range(false)
                         .speed(step)
                         .suffix(suffix)
                         .update_while_editing(false),

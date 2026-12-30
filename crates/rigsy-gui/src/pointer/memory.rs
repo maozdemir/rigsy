@@ -1,6 +1,6 @@
 use eframe::egui::Ui;
 use rigsy_core::{
-    manager::{Device, Status},
+    manager::Status,
     profile::DeviceConfig,
     protocol::dart::OnboardEffect,
 };
@@ -10,17 +10,17 @@ use crate::ui::parts::{
     drop_down, main_button, section_heading, Severity,
 };
 
-pub fn onboard(ui: &mut Ui, c: &mut DeviceConfig, d: &Device, st: &Status, saved: bool) -> bool {
+pub fn onboard(ui: &mut Ui, c: &mut DeviceConfig, st: &Status, saved: bool, app: bool) -> bool {
     section_heading(ui, "Mouse memory");
     stored_lighting(ui, c);
-    let description = save_description(c);
+    let mut description = save_description(c);
+    if app {
+        description.push_str(" Saves Everywhere’s settings.");
+    }
     notice(ui, Severity::Warning, "Saving replaces the mouse's stored settings. They stay with the mouse when Rigsy is closed or on another computer.");
     let save = setting(ui, "Save to mouse memory", &description, |ui| {
         main_button(ui, "Save to mouse").clicked()
     });
-    if save {
-        d.save_onboard();
-    }
     if saved {
         ui.weak("Saved to the mouse.");
     }

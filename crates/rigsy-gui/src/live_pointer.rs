@@ -1,5 +1,6 @@
 use eframe::egui::Ui;
 use rigsy_core::{
+    apps::Setting,
     manager::{Device, Link, Status},
     profile::{DeviceConfig, LivePointer},
     protocol::hidpp::DpiValue,
@@ -25,7 +26,7 @@ pub fn show(ui: &mut Ui, config: &mut DeviceConfig, d: &Device, status: &Status,
     }
     let mut desired = config.live_pointer.unwrap_or_default();
     let mut retry = LivePointer::default();
-    if let Some(value) = update_dpi(ui, (&d.id, profile), live, asleep) {
+    if let Some(value) = update_dpi(ui, (&d.id, profile), live, desired.dpi, asleep) {
         if desired.dpi == Some(value) {
             retry.dpi = Some(value);
         }
@@ -65,6 +66,7 @@ fn update_dpi(
     ui: &mut Ui,
     id: (&str, &str),
     live: &rigsy_core::manager::LivePointerStatus,
+    desired: Option<u16>,
     asleep: Option<&str>,
 ) -> Option<u16> {
     let values = dpi_values(
@@ -72,13 +74,13 @@ fn update_dpi(
             .iter()
             .flat_map(|choices| choices.values.iter().copied()),
     );
-    let dpi = live.dpi?;
+    let dpi = desired.or(live.dpi)?;
     let unavailable = values
         .is_empty()
         .then_some("This mouse did not report its supported DPI values.");
     let row = Row {
         disabled_reason: asleep.or(unavailable),
-        ..Row::new("DPI")
+        ..Row::new("DPI").for_setting(Setting::LiveDpi)
     };
     setting_row(ui, row, |ui| {
         ui.push_id(id, |ui| dpi_slider(ui, &values, dpi)).inner
@@ -109,7 +111,8 @@ fn polling(
     asleep: Option<&str>,
 ) -> Option<u8> {
     let intervals: Vec<_> = intervals.collect();
-    let mut rate = current;
+    let old = configured.or(current);
+    let mut rate = old;
     let description = if onboard {
         "Set by the mouse."
     } else if configured.is_some() && current == configured {
@@ -129,7 +132,7 @@ fn polling(
         Row {
             description: Some(description),
             disabled_reason: why,
-            ..Row::new("Polling rate")
+            ..Row::new("Polling rate").for_setting(Setting::LivePollRate)
         },
         |ui| {
             if why.is_some() {
@@ -141,7 +144,7 @@ fn polling(
             }
         },
     );
-    rate.filter(|&rate| Some(rate) != current)
+    rate.filter(|&rate| Some(rate) != old)
 }
 
 fn rate_choices<'a>(
@@ -158,6 +161,40 @@ fn rate_choices<'a>(
         choices.insert(0, (None, "Unavailable"));
     }
     choices
+}
+
+pub(super) fn quick_rate(
+    rows: &mut crate::ui::parts::QuickControls<'_>,
+    edits: &mut crate::ui::parts::RowEdit,
+    config: &mut DeviceConfig,
+    live: &rigsy_core::manager::LivePointerStatus,
+) -> bool {
+    let intervals: Vec<_> = live.intervals().collect();
+    if intervals.is_empty() {
+        return false;
+    }
+    let labels: Vec<_> = intervals.iter().copied().map(rate_label).collect();
+    let options = rate_choices(&intervals, &labels, live.interval_ms.is_none());
+    let mut prefs = config.live_pointer.unwrap_or_default();
+    let shown = prefs.interval_ms.or(live.interval_ms);
+    let mut rate = shown;
+    rows.edit_with_undo(
+        edits,
+        Row {
+            disabled_reason: (live.onboard == Some(true)).then_some("Set by the mouse."),
+            ..Row::new("Polling rate").for_setting(Setting::LivePollRate)
+        },
+        &mut rate,
+        |ui, interval| {
+            drop_down(ui, "Polling rate", interval, &options);
+        },
+        |interval| interval.map_or_else(|| "Unavailable".into(), rate_label),
+    );
+    if rate != shown {
+        prefs.interval_ms = rate;
+        config.live_pointer = (prefs != LivePointer::default()).then_some(prefs);
+    }
+    true
 }
 
 fn dpi_slider(ui: &mut Ui, values: &[u16], dpi: u16) -> Option<u16> {
@@ -196,4 +233,14 @@ fn dpi_slider(ui: &mut Ui, values: &[u16], dpi: u16) -> Option<u16> {
 
 fn rate_label(ms: u8) -> String {
     format!("{} Hz ({} ms)", 1000 / u16::from(ms.max(1)), ms)
+}
+
+#[test]
+fn opening_live_pointer_preserves_an_off_step_dpi() {
+    let ctx = eframe::egui::Context::default();
+    let mut changed = None;
+    ctx.run_ui(eframe::egui::RawInput::default(), |ui| {
+        changed = dpi_slider(ui, &[1200, 1250], 1234);
+    }).textures_delta.clear();
+    assert_eq!(changed, None);
 }

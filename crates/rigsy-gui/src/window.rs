@@ -31,6 +31,7 @@ impl eframe::App for App {
         let shown = !background && (self.view == View::Profiles || logitech());
         self.running.watch(self.settings.follow_apps || shown);
         self.follow();
+        self.scope_logic(background, ctx);
         if self
             .changed_at
             .is_some_and(|t| t.elapsed() > Duration::from_millis(600))
@@ -107,7 +108,11 @@ impl App {
         let Some(asked) = self.open_page.take() else {
             return;
         };
-        let (page, section) = asked.split_once('/').unwrap_or((&asked, ""));
+        let (asked_page, app) = asked.split_once('@').unwrap_or((&asked, ""));
+        if self.list[self.current].app_settings.iter().any(|entry| entry.name == app) {
+            self.select_scope(rigsy_core::apps::Scope::App(app.into()));
+        }
+        let (page, section) = asked_page.split_once('/').unwrap_or((asked_page, ""));
         match page {
             "profiles" => self.view = View::Profiles,
             "settings" => self.view = View::Settings,
@@ -236,6 +241,9 @@ impl App {
             page_header(page, title, HEADER_ACTIONS_WIDTH, |ui| {
                 self.header_actions(ui)
             });
+            if matches!(self.view, View::Home | View::Device) {
+                self.scope_slot(page);
+            }
             if let Some(d) = shown {
                 self.device_status_line(page, d);
             }
@@ -301,30 +309,6 @@ impl App {
         }
     }
 
-    fn banners(&mut self, ui: &mut Ui) {
-        if self.save_error().is_none() {
-            if let Some((message, bad, _)) = &self.notice {
-                if *bad {
-                    if info_bar(ui, Severity::Error, message, None).dismissed {
-                        self.notice = None;
-                    }
-                } else {
-                    ui.weak(message);
-                }
-            }
-        }
-        if let Some(problem) = &self.settings_problem {
-            info_note(ui, Severity::Warning, problem);
-        }
-        if let Some(updates) = &mut self.updates {
-            updates.banner(ui);
-        }
-        if let Some(warning) = self.sound.status().output_warning {
-            info_note(ui, Severity::Warning, warning);
-        }
-        #[cfg(windows)]
-        self.startup_notice(ui);
-    }
 
     fn in_tray(&self) -> bool {
         #[cfg(windows)]
@@ -345,14 +329,15 @@ impl App {
         }
         if let Some(verified) = verified {
             let profile_saved = if self.list[self.current] == self.saved {
-                self.store.save(&self.saved).is_ok()
+                self.save_profile_at(self.current)
             } else {
                 self.commit();
                 self.list[self.current] == self.saved
             };
-            let saved = profile_saved
-                && self.settings_problem.is_none()
-                && self.store.save_settings(&self.settings).is_ok();
+            let saved = profile_saved && self.settings_problem.is_none() && {
+                self.keep_settings();
+                self.settings_save_error.is_none()
+            };
             if let Some(updates) = &mut self.updates {
                 updates.queue_install(
                     verified,
@@ -375,9 +360,11 @@ impl App {
             if i == self.current {
                 self.changed_at = Some(Instant::now());
                 self.push();
-            } else if let Err(e) = self.store.save(&self.list[i]) {
-                self.say(format!("Not saved. {e}"), true);
+            } else {
+                self.save_profile_at(i);
             }
         }
     }
 }
+#[cfg(test)]
+mod tests;
