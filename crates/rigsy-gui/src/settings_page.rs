@@ -96,7 +96,7 @@ impl App {
         self.settings.follow_apps = self.settings_edits.setting(
             ui,
             Row {
-                description: Some("This switches the whole profile. The Settings for bar changes individual values for the foreground app."),
+                description: Some("Uses a different profile while the app runs. To change only a few settings for an app, add it at the top of a device page."),
                 ..Row::new("Switch when a listed app is running")
             },
             self.settings.follow_apps,
