@@ -4,6 +4,8 @@ mod download;
 #[cfg(windows)]
 mod windows;
 
+#[cfg(windows)]
+pub use download::cleanup_after_start;
 pub use download::{cleanup, download, Installer, Verified};
 #[cfg(windows)]
 pub use windows::{updates_dir, WindowsInstaller};
@@ -50,7 +52,7 @@ impl Http for GitHub {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Asset {
     url: String,
     size: u64,

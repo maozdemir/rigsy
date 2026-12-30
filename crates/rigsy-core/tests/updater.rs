@@ -4,7 +4,7 @@ use sha2::{Digest, Sha256};
 use std::{
     cell::Cell,
     fs,
-    io::{self, Cursor, Read},
+    io::{self, Cursor, Read, Seek, SeekFrom},
     path::Path,
     sync::atomic::{AtomicBool, Ordering},
     time::Duration,
@@ -170,9 +170,13 @@ fn cancelling_a_download_removes_its_file() {
 struct FakeInstaller<'a>(&'a Cell<usize>, bool);
 
 impl Installer for FakeInstaller<'_> {
-    fn start(&self, path: &Path) -> io::Result<()> {
+    fn start(&self, path: &Path, mut locked: &fs::File) -> io::Result<()> {
         self.0.set(self.0.get() + 1);
-        assert_eq!(fs::read(path)?, PAYLOAD);
+        locked.seek(SeekFrom::Start(0))?;
+        let mut bytes = Vec::new();
+        locked.read_to_end(&mut bytes)?;
+        assert_eq!(bytes, PAYLOAD);
+        assert!(path.is_file());
         #[cfg(windows)]
         {
             assert!(fs::OpenOptions::new().write(true).open(path).is_err());
@@ -197,14 +201,15 @@ fn launch_holds_the_verified_file_and_cleanup_only_removes_our_files() {
     assert_eq!(calls.get(), 0);
     assert!(verified.start(&FakeInstaller(&calls, false)).is_err());
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
-    let verified = stage().start(&FakeInstaller(&calls, true)).unwrap();
-    assert_eq!(calls.get(), 2);
+    let verified = stage();
+    assert_eq!(calls.get(), 1);
     #[cfg(windows)]
     {
         cleanup(dir.path());
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
-    drop(verified);
+    verified.start(&FakeInstaller(&calls, true)).unwrap();
+    assert_eq!(calls.get(), 2);
     fs::write(dir.path().join("rigsy-2.0.0-x64.msi"), "").unwrap();
     fs::write(dir.path().join("rigsy-update-0000000000000000000000000000000z.msi"), "").unwrap();
     fs::create_dir(dir.path().join("rigsy-update-00000000000000000000000000000000.msi")).unwrap();

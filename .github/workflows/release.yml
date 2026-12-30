@@ -64,6 +64,13 @@ jobs:
             -out rigsy.wixobj packaging/windows/rigsy.wxs
           & "$env:WIX\bin\light.exe" -nologo -ext WixUIExtension -spdb `
             -out "rigsy-$env:VERSION-x64.msi" rigsy.wixobj
+      - name: Audit installer process launches
+        shell: pwsh
+        run: |
+          auditpol /set '/subcategory:{0cce922b-69ae-11d9-bed3-505054503030}' /success:enable
+          if ($LASTEXITCODE) { throw "Could not enable process creation auditing" }
+          $record = (Get-WinEvent -LogName Security -MaxEvents 1).RecordId
+          "RIGSY_AUDIT_START=$record" >> $env:GITHUB_ENV
       - name: Upgrade from v0.3.0
         shell: pwsh
         env:
@@ -80,7 +87,8 @@ jobs:
           $oldShortcut = Join-Path $menu "Halyard.lnk"
           $newShortcut = Join-Path $menu "Rigsy.lnk"
           function Invoke-Msi($action, $msi, $log) {
-            $p = Start-Process msiexec -Wait -PassThru -ArgumentList $action, "`"$msi`"", "/qn", "/l*v", $log
+            $p = Start-Process msiexec -PassThru -ArgumentList $action, "`"$msi`"", "/qn", "/l*v", $log
+            $p.WaitForExit()
             if ($p.ExitCode) { Get-Content $log -Tail 60; throw "msiexec $action failed: $($p.ExitCode)" }
           }
           function Get-MachinePath {
@@ -117,9 +125,34 @@ jobs:
         run: |
           $msi = Resolve-Path "rigsy-$env:VERSION-x64.msi"
           $dir = "$env:ProgramFiles\Rigsy"
-          function Invoke-Msi($action) {
-            $p = Start-Process msiexec -Wait -PassThru -ArgumentList $action, "`"$msi`"", "/qn", "/l*v", "msi.log"
+          function Invoke-Msi($action, [string[]]$properties = @()) {
+            $arguments = @($action, "`"$msi`"", "/qn", "/norestart", "/l*v", "msi.log") + $properties
+            $p = Start-Process msiexec -PassThru -ArgumentList $arguments
+            $p.WaitForExit()
             if ($p.ExitCode) { Get-Content msi.log -Tail 60; throw "msiexec $action failed: $($p.ExitCode)" }
+          }
+          function Get-GuiStarts {
+            $xpath = "*[System[EventID=4688 and EventRecordID > $env:RIGSY_AUDIT_START]]"
+            try {
+              $events = Get-WinEvent -LogName Security -FilterXPath $xpath -ErrorAction Stop
+            } catch {
+              if ($_.FullyQualifiedErrorId -like "NoMatchingEventsFound,*") { return }
+              throw
+            }
+            foreach ($event in $events) {
+              $fields = @{}
+              foreach ($item in ([xml]$event.ToXml()).Event.EventData.Data) {
+                $fields[$item.Name] = $item.'#text'
+              }
+              $image = $fields.NewProcessName
+              if ([IO.Path]::GetFileName($image) -eq "rigsy-gui.exe") {
+                [pscustomobject]@{
+                  Image = $image
+                  Id = [Convert]::ToInt32($fields.NewProcessId.Substring(2), 16)
+                  Time = $event.TimeCreated
+                }
+              }
+            }
           }
           Invoke-Msi "/i"
           $got = & "$dir\rigsy.exe" --version
@@ -134,6 +167,42 @@ jobs:
           if (Test-Path $dir) { throw "files left behind after uninstalling" }
           $path = [Environment]::GetEnvironmentVariable("PATH", "Machine")
           if ($path -like "*\Rigsy\*") { throw "PATH entry left behind after uninstalling" }
+
+          # Audit records survive an early exit on the headless runner.
+          $start = Get-Date
+          Invoke-Msi "/i" @("RIGSY_RELAUNCH=1")
+          try {
+            $deadline = (Get-Date).AddSeconds(15)
+            do {
+              $starts = @(Get-GuiStarts)
+              if ($starts | Where-Object { $_.Time -lt $start }) {
+                throw "A normal silent install started Rigsy"
+              }
+              if ($starts.Count) { break }
+              Start-Sleep -Milliseconds 200
+            } while ((Get-Date) -lt $deadline)
+            if ($starts.Count -ne 1 -or $starts[0].Image -ne "$dir\rigsy-gui.exe") {
+              throw "Expected one Rigsy start from the install folder"
+            }
+            $event = $starts[0]
+            $process = Get-Process -Id $event.Id -ErrorAction SilentlyContinue
+            if ($process) {
+              try {
+                $null = $process.Handle
+                if (!$process.HasExited -and $process.Path -eq $event.Image -and
+                    $process.StartTime -ge $start -and $process.StartTime -le $event.Time) {
+                  $process.Kill()
+                  if (!$process.WaitForExit(10000)) { throw "Rigsy did not exit" }
+                }
+              } catch {
+                if (!$process.HasExited) { throw }
+              } finally {
+                $process.Dispose()
+              }
+            }
+          } finally {
+            Invoke-Msi "/x"
+          }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-installer

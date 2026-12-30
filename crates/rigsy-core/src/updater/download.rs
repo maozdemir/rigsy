@@ -33,21 +33,21 @@ impl Drop for Staged {
 }
 
 pub trait Installer {
-    fn start(&self, path: &Path) -> io::Result<()>;
+    fn start(&self, path: &Path, locked: &File) -> io::Result<()>;
 }
 
 pub struct Verified {
     // Drop the lock before attempting to remove the file on error or cancellation.
-    _locked: File,
+    locked: File,
     staged: Staged,
 }
 
 impl Verified {
-    /// The returned guard must live until the application exits.
-    pub fn start(mut self, installer: &impl Installer) -> io::Result<Self> {
-        installer.start(&self.staged.path)?;
+    /// Start the installer while the verified file is still locked.
+    pub fn start(mut self, installer: &impl Installer) -> io::Result<()> {
+        installer.start(&self.staged.path, &self.locked)?;
         self.staged.keep = true;
-        Ok(self)
+        Ok(())
     }
 }
 
@@ -83,7 +83,7 @@ pub fn download(
         return Err(io::Error::new(io::ErrorKind::InvalidData, "The file did not match its checksum."));
     }
     check_cancel(cancel)?;
-    Ok(Verified { _locked: locked, staged })
+    Ok(Verified { locked, staged })
 }
 
 fn create_file(dir: &Path) -> io::Result<(Staged, File)> {
@@ -139,9 +139,8 @@ fn read_exact_size(
     while total < size {
         check_cancel(cancel)?;
         let limit = (size - total).min(buf.len() as u64) as usize;
-        let read = input.read(&mut buf[..limit]);
+        let read = input.read(&mut buf[..limit])?;
         check_cancel(cancel)?;
-        let read = read?;
         if read == 0 {
             return Err(wrong_size());
         }
@@ -149,9 +148,9 @@ fn read_exact_size(
         consume(&buf[..read], total)?;
     }
     check_cancel(cancel)?;
-    let extra = input.read(&mut buf[..1]);
+    let extra = input.read(&mut buf[..1])?;
     check_cancel(cancel)?;
-    if extra? != 0 {
+    if extra != 0 {
         return Err(wrong_size());
     }
     Ok(())
@@ -169,18 +168,48 @@ fn wrong_size() -> io::Error {
 }
 
 pub fn cleanup(dir: &Path) {
-    if !fs::symlink_metadata(dir).is_ok_and(|metadata| metadata.is_dir()) {
-        return;
+    for path in staged_files(dir, None) {
+        let _ = fs::remove_file(path);
     }
-    let Ok(entries) = fs::read_dir(dir) else { return };
+}
+
+#[cfg(windows)]
+pub fn cleanup_after_start(dir: &Path) {
+    use std::thread;
+    use windows::Win32::Foundation::ERROR_SHARING_VIOLATION;
+
+    // Retry only the original leftovers. This process may start its own download.
+    let mut paths = staged_files(dir, Some(std::process::id()));
+    let delays = [0, 15, 45, 60, 60];
+    for delay in delays {
+        if paths.is_empty() {
+            break;
+        }
+        thread::sleep(Duration::from_secs(delay));
+        paths.retain(|path| {
+            fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file())
+                && fs::remove_file(path)
+                    .is_err_and(|e| e.raw_os_error() == Some(ERROR_SHARING_VIOLATION.0 as i32))
+        });
+    }
+}
+
+fn staged_files(dir: &Path, skip_pid: Option<u32>) -> Vec<PathBuf> {
+    if !fs::symlink_metadata(dir).is_ok_and(|metadata| metadata.is_dir()) {
+        return Vec::new();
+    }
+    let Ok(entries) = fs::read_dir(dir) else { return Vec::new() };
+    let mut paths = Vec::new();
     for entry in entries.flatten() {
         let name = entry.file_name();
         let id = name.to_str().and_then(|n| n.strip_prefix(PREFIX)?.strip_suffix(SUFFIX));
         if id.is_some_and(|id| {
             id.len() == 32 && id.bytes().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+                && u32::from_str_radix(&id[16..24], 16).ok() != skip_pid
         }) && entry.file_type().is_ok_and(|kind| kind.is_file())
         {
-            let _ = fs::remove_file(entry.path());
+            paths.push(entry.path());
         }
     }
+    paths
 }

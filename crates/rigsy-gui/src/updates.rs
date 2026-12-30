@@ -50,7 +50,7 @@ impl Updates {
         #[cfg(windows)]
         let _ = thread::Builder::new().name("update-cleanup".into()).spawn(|| {
             if let Some(dir) = updater::updates_dir() {
-                updater::cleanup(&dir);
+                updater::cleanup_after_start(&dir);
             }
         });
         Some(Self::with_checks(Checks::start(GitHub, enabled, Duration::from_secs(4), ctx.clone())))
@@ -84,20 +84,18 @@ impl Updates {
         }
         if let Some(result) = self.transfer.as_ref().and_then(|task| receive(&task.result)) {
             let task = self.transfer.take().unwrap();
-            if task.cancelled.load(Ordering::Relaxed) {
-                self.transfer_note = Some("Download cancelled.".into());
-            } else {
-                match result {
-                    Ok(file) => return Some(file),
-                    Err(e) => {
-                        self.transfer_note = Some(if e.kind() == io::ErrorKind::InvalidData {
-                            e.to_string()
-                        } else {
-                            "Could not download the update.".into()
-                        });
-                        self.retry = true;
-                    }
+            let cancelled = task.cancelled.load(Ordering::Relaxed);
+            match result {
+                Ok(file) if !cancelled => return Some(file),
+                Err(e) if !(cancelled && e.kind() == io::ErrorKind::Interrupted) => {
+                    self.transfer_note = Some(if e.kind() == io::ErrorKind::InvalidData {
+                        e.to_string()
+                    } else {
+                        "Could not download the update.".into()
+                    });
+                    self.retry = true;
                 }
+                _ => self.transfer_note = Some("Download cancelled.".into()),
             }
         }
         None
@@ -116,7 +114,17 @@ impl Updates {
         }
         let status = match result {
             Ok(release) => {
-                if self.release.as_ref().map(|r| &r.version) != release.as_ref().map(|r| &r.version) {
+                let version_changed =
+                    self.release.as_ref().map(|r| &r.version) != release.as_ref().map(|r| &r.version);
+                let asset_changed = self.release.as_ref().and_then(|r| r.asset.as_ref())
+                    != release.as_ref().and_then(|r| r.asset.as_ref());
+                if version_changed || (manual && release.is_some()) {
+                    self.hidden = false;
+                }
+                if version_changed || asset_changed {
+                    if let Some(task) = &self.transfer {
+                        task.cancelled.store(true, Ordering::Relaxed);
+                    }
                     self.transfer_note = None;
                     self.retry = false;
                 }
@@ -167,6 +175,7 @@ impl Updates {
 
     pub fn banner(&mut self, ui: &mut Ui) {
         if let Some(task) = &self.transfer {
+            ui.ctx().request_repaint_after(Duration::from_millis(33));
             ui.horizontal(|ui| {
                 let cancelled = task.cancelled.load(Ordering::Relaxed);
                 let fraction = task.bytes.load(Ordering::Relaxed) as f32 / task.size as f32;
@@ -184,7 +193,14 @@ impl Updates {
             });
             return;
         }
-        let Some(release) = self.release.as_ref().filter(|_| !self.hidden) else { return };
+        let Some(release) = self.release.as_ref().filter(|_| !self.hidden) else {
+            if self.release.is_none() {
+                if let Some(note) = &self.transfer_note {
+                    ui.label(soft(note));
+                }
+            }
+            return;
+        };
         let asset = release.asset.clone();
         let mut download = false;
         ui.horizontal_wrapped(|ui| {
@@ -242,9 +258,14 @@ impl Updates {
         let _ = (asset, ctx);
     }
 
-    pub fn save_failed(&mut self) {
-        self.transfer_note = Some("Could not save your changes. Try again after saving.".into());
-        self.retry = true;
+    pub fn queue_install<T>(&mut self, file: T, saved: bool, pending: &mut Option<T>, ctx: &egui::Context) {
+        if saved {
+            *pending = Some(file);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        } else {
+            self.transfer_note = Some("Could not save your changes. Try again after saving.".into());
+            self.retry = true;
+        }
     }
 }
 
@@ -260,24 +281,17 @@ fn worker_stopped() -> io::Error {
     io::Error::other("The update worker stopped.")
 }
 
-pub fn install(verified: Verified) -> Option<Verified> {
+pub fn install(verified: Verified, relaunch: bool) {
     #[cfg(windows)]
-    match verified.start(&updater::WindowsInstaller) {
-        Ok(locked) => Some(locked),
-        Err(e) => {
-            rfd::MessageDialog::new()
-                .set_level(rfd::MessageLevel::Error)
-                .set_title("Rigsy could not start the installer")
-                .set_description(format!("Open Rigsy to try again. {e}"))
-                .show();
-            None
-        }
+    if let Err(e) = verified.start(&updater::WindowsInstaller { relaunch }) {
+        rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Error)
+            .set_title("Rigsy could not start the installer")
+            .set_description(format!("Open Rigsy to try again. {e}"))
+            .show();
     }
     #[cfg(not(windows))]
-    {
-        drop(verified);
-        None
-    }
+    let _ = (verified, relaunch);
 }
 
 #[cfg(test)]

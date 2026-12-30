@@ -130,6 +130,10 @@ open. The check sends the running Rigsy version in the user agent. In
 
 On Windows, Rigsy downloads and installs an update only after you click
 **Update**. Windows asks for permission to install it. The installer is unsigned.
+The download sends the same version text in its user agent as the check.
+Updating closes Rigsy and opens it again after a successful install. If you
+started Rigsy with `--config`, open it again with the same option. If you refuse
+the Windows prompt, Rigsy stays closed and you can still open the old version.
 The SHA-256 check confirms that the download matches the file on GitHub.
 It cannot confirm who made the installer.
 

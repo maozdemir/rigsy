@@ -58,11 +58,13 @@ fn main() -> anyhow::Result<()> {
     }
     // The app has been dropped. Its sound worker has stopped and restored
     // Windows audio before we start the installer.
-    let _locked = result?.and_then(updates::install);
+    if let Some((verified, relaunch)) = result? {
+        updates::install(verified, relaunch);
+    }
     Ok(())
 }
 
-fn run() -> anyhow::Result<Option<Verified>> {
+fn run() -> anyhow::Result<Option<(Verified, bool)>> {
     let (mut demo, mut config) = (false, None);
     let mut args = std::env::args_os().skip(1);
     while let Some(a) = args.next() {
@@ -79,6 +81,7 @@ fn run() -> anyhow::Result<Option<Verified>> {
         }
     }
     // Demo edits stay out of the real configuration unless asked for.
+    let relaunch = config.is_none();
     let dir = Store::config_dir(config, demo)?;
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -101,7 +104,7 @@ fn run() -> anyhow::Result<Option<Verified>> {
     )
     .map_err(|e| anyhow::anyhow!("could not open a window: {e}"))?;
     let verified = pending_install.lock().unwrap().take();
-    Ok(verified)
+    Ok(verified.map(|file| (file, relaunch)))
 }
 
 /// Rigsy's mark: two posts with a line run between them.
@@ -883,11 +886,9 @@ impl eframe::App for App {
                     self.commit();
                     self.list[self.current] == self.saved
                 };
-                if profile_saved && self.store.save_settings(&self.settings).is_ok() {
-                    *self.install_on_exit.lock().unwrap() = Some(verified);
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                } else if let Some(updates) = &mut self.profiles_ui.updates {
-                    updates.save_failed();
+                let saved = profile_saved && self.store.save_settings(&self.settings).is_ok();
+                if let Some(updates) = &mut self.profiles_ui.updates {
+                    updates.queue_install(verified, saved, &mut self.install_on_exit.lock().unwrap(), &ctx);
                 }
             }
         }
