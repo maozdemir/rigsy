@@ -91,7 +91,8 @@ impl DefaultAudio for FakeLink {
 
     fn set_default_endpoint(&self, direction: Direction, role: usize, id: &str) -> Result<(), String> {
         let mut fake = self.lock().unwrap();
-        assert!(!fake.owned && !fake.busy);
+        // Only the microphone may change while Halyard's own engine runs.
+        assert!(!fake.busy && (!fake.owned || matches!(direction, Direction::Capture)));
         let out = fake.output.as_mut().unwrap().defaults_mut(direction);
         out.writes.push((role, id.into()));
         if out.fail && role == 0 {
@@ -407,6 +408,9 @@ fn remembers_and_restores_microphones_for_all_roles() {
         mics.inactive = Some(ORIGINAL_MICS[2]);
     });
     worker.set(SoundPrefs::neutral(), now);
+    // Back at once, before the engine stops; Windows then reports the real microphones.
+    assert_mics(&fake, &[(0, "headset mic"), (2, "headset mic")]);
+    set_mics(&fake, |mics| mics.defaults = ["headset mic", "user's mic", "headset mic"]);
     worker.tick(now + Duration::from_secs(1));
     assert_mics(&fake, &[(0, "headset mic"), (2, "headset mic")]);
     assert!(!path.exists());
@@ -521,4 +525,30 @@ fn an_unreadable_microphone_does_not_block_starting() {
     assert!(matches!(worker.status.state, State::Running { .. }));
     let saved = fs::read_to_string(&path).unwrap();
     assert!(saved.contains(ORIGINAL[0]) && saved.contains(ORIGINAL_MICS[1]));
+}
+
+#[test]
+fn turning_only_mic_cleanup_off_restores_the_microphone_and_keeps_the_engine() {
+    let (_dir, fake, path) = fixture();
+    let mut worker = TestWorker::new(fake.clone());
+    let now = Instant::now();
+    worker.set(full(), now);
+    set_mics(&fake, FakeDefaults::switch_to_virtual_mic);
+    let without_cleanup = SoundPrefs {
+        mic_cleanup: Some(MicCleanup::Off),
+        ..full()
+    };
+    worker.set(without_cleanup, now);
+    assert!(matches!(worker.status.state, State::Running { .. }));
+    assert_mics(
+        &fake,
+        &[(0, ORIGINAL_MICS[0]), (1, ORIGINAL_MICS[1]), (2, ORIGINAL_MICS[2])],
+    );
+    set_audio(&fake, |out| assert!(out.writes.is_empty()));
+    assert!(path.is_file());
+
+    // The engine only takes the default again if it is told the microphone again.
+    fake.lock().unwrap().events.clear();
+    worker.set(full(), now);
+    assert!(called(&fake, Request::Input("Mic".into())));
 }

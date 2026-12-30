@@ -113,6 +113,16 @@ pub(super) fn restore(path: &Path, audio: &mut dyn DefaultAudio) -> Restored {
     })
 }
 
+/// Puts only the microphones back, for when clean-up ends but the engine stays.
+pub(super) fn restore_inputs(path: &Path, audio: &mut dyn DefaultAudio) -> bool {
+    let saved = read_saved(path);
+    let mut restored = true;
+    for (role, id) in saved.inputs.iter().enumerate() {
+        restored &= restore_role(audio, Direction::Capture, role, id).is_ok();
+    }
+    restored
+}
+
 pub(super) fn no_virtual_defaults(audio: &dyn DefaultAudio, direction: Direction) -> bool {
     (0..ROLE_COUNT).all(|role| matches!(virtual_default(audio, direction, role), Ok(false)))
 }

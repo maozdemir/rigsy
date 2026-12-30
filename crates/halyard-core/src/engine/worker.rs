@@ -329,6 +329,9 @@ impl<L: Launcher> Worker<L> {
             self.settings
                 .remove(&Request::MicLevel(String::new()).action());
         }
+        if !mic_requested && self.settings.contains_key(&Request::Input(String::new()).action()) {
+            self.release_microphone();
+        }
         self.status.rejected_settings = self
             .settings
             .values()
@@ -337,6 +340,22 @@ impl<L: Launcher> Worker<L> {
             .collect();
         self.publish();
         Ok(())
+    }
+
+    /// The engine keeps its own microphone as the default after clean-up is turned off.
+    fn release_microphone(&mut self) {
+        let Some(path) = self.launcher.audio_journal() else {
+            return;
+        };
+        let restored = self
+            .launcher
+            .default_audio()
+            .is_ok_and(|audio| output::restore_inputs(&path, audio));
+        self.status.output_warning = (!restored).then_some(MIC_WARNING);
+        if restored {
+            // Assign the microphone again if clean-up is turned back on.
+            self.settings.remove(&Request::Input(String::new()).action());
+        }
     }
 
     fn stop(&mut self) -> bool {
