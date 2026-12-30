@@ -261,7 +261,7 @@ pub struct LivePointer {
 
 /// The Dart pointer values present in a sparse profile. Older profiles with a
 /// pointer section manage all three values.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PointerFields {
     pub dpi: bool,
     pub poll_rate: bool,
@@ -286,6 +286,16 @@ pub struct DeviceConfig {
     pub headset: Option<HeadsetPrefs>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sound: Option<SoundPrefs>,
+}
+
+impl DeviceConfig {
+    pub fn mark_pointer_fields(&mut self, edited: PointerFields) {
+        if let Some(fields) = &mut self.pointer_fields {
+            fields.dpi |= edited.dpi;
+            fields.poll_rate |= edited.poll_rate;
+            fields.low_battery_warning |= edited.low_battery_warning;
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

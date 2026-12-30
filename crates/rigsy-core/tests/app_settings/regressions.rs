@@ -6,7 +6,8 @@ fn unreadable_equaliser_requires_an_everywhere_value_atomically() {
     let (mut profile, game) = profile_with_app();
     let original = profile.clone();
     let mut edit = profile.clone();
-    edit.devices.entry("headset".into()).or_default().headset = Some(profile::HeadsetPrefs {
+    let device = rigsy_core::engine::DEVICE;
+    edit.devices.entry(device.into()).or_default().headset = Some(profile::HeadsetPrefs {
         equalizer: Some([1.0; 10]),
         ..Default::default()
     });
@@ -14,7 +15,7 @@ fn unreadable_equaliser_requires_an_everywhere_value_atomically() {
     let apps::EditError::NeedsEverywhere(Setting::Equaliser, id, Some(flat)) = error else {
         panic!("{error}");
     };
-    assert_eq!(id, "headset");
+    assert_eq!(id, device);
     assert_eq!(flat, toml::Value::try_from([0.0; 10]).unwrap());
     assert_eq!(profile, original);
     let everywhere = [apps::EverywhereValue {
@@ -35,6 +36,21 @@ fn unreadable_equaliser_requires_an_everywhere_value_atomically() {
             .equalizer,
         Some([1.0; 10])
     );
+}
+
+#[test]
+fn invalid_app_edit_returns_the_validation_message() {
+    let (mut profile, game) = profile_with_app();
+    let id = "pulsefire-dart";
+    profile.devices.entry(id.into()).or_default().buttons = Some(Buttons::default());
+    let original = profile.clone();
+    let mut edit = profile.clone();
+    edit.devices.get_mut(id).unwrap().buttons.as_mut().unwrap().left = Binding::Disabled;
+    assert_eq!(
+        apps::set_for(&mut profile, &game, &edit).unwrap_err().to_string(),
+        "pulsefire-dart: keep a left click on at least one button."
+    );
+    assert_eq!(profile, original);
 }
 
 #[test]

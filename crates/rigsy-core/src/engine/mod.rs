@@ -161,7 +161,6 @@ pub fn idle_state(demo: bool) -> State {
 
 pub(super) enum Preference {
     Apply(SoundPrefs),
-    Restore(SoundPrefs, mpsc::Sender<()>),
 }
 
 fn sound_preferences(profile: &Profile) -> SoundPrefs {
@@ -212,11 +211,16 @@ impl Engine {
         let _ = self.desired.send(Preference::Apply(sound_preferences(profile)));
     }
 
-    /// Apply Everywhere on the worker before requesting engine shutdown.
-    pub fn restore(&self, profile: &Profile, timeout: Duration) {
-        let (done, result) = mpsc::channel();
-        if self.desired.send(Preference::Restore(sound_preferences(profile), done)).is_ok() {
-            let _ = result.recv_timeout(timeout);
+    /// Stop the engine and give its worker time to restore Windows defaults.
+    pub fn restore(&self, _profile: &Profile, timeout: Duration) {
+        self.request_stop();
+        let until = Instant::now() + timeout;
+        while self.thread.as_ref().is_some_and(|worker| !worker.is_finished()) {
+            let remaining = until.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            thread::sleep(remaining.min(Duration::from_millis(5)));
         }
     }
 

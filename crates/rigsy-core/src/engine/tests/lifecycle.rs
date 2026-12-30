@@ -126,7 +126,7 @@ fn applying_a_profile_without_sound_sends_neutral_preferences() {
     let mut worker = TestWorker::new(fake.clone());
     let now = Instant::now();
     worker.set(full(), now);
-    let Preference::Apply(want) = prefs.try_recv().unwrap() else { panic!("Expected preferences") };
+    let Preference::Apply(want) = prefs.try_recv().unwrap();
     assert_eq!(want, SoundPrefs::neutral());
     worker.set(want, now);
     assert!(called(&fake, Request::Spatial(false)));
@@ -364,15 +364,24 @@ fn a_missing_install_is_named_and_cannot_launch() {
 }
 
 #[test]
-fn everywhere_preferences_are_applied_before_stop() {
+fn restore_stops_the_engine_without_applying_everywhere() {
+    check_restore(false);
+    check_restore(true);
+}
+
+fn check_restore(running: bool) {
     let fake = FakeLink::default();
     let (desired, prefs) = mpsc::channel();
     let shutdown = Arc::new(AtomicBool::new(false));
     let link = fake.clone();
     let stopping = shutdown.clone();
+    let (ready, started) = mpsc::channel();
     let thread = thread::spawn(move || {
         let mut worker = Worker::new(link, stopping, Instant::now);
-        worker.set(bass(2.0));
+        if running {
+            worker.set(bass(2.0));
+        }
+        ready.send(()).unwrap();
         worker.run(&prefs);
     });
     let engine = Engine {
@@ -383,9 +392,10 @@ fn everywhere_preferences_are_applied_before_stop() {
     };
     let mut everywhere = Profile::new("Everywhere");
     everywhere.devices.entry(DEVICE.into()).or_default().sound = Some(bass(1.0));
+    started.recv_timeout(Duration::from_secs(2)).unwrap();
     engine.restore(&everywhere, Duration::from_secs(2));
-    assert!(called(&fake, Request::Bass(1.0)));
-    assert!(!called(&fake, Request::Stop));
     drop(engine);
-    assert!(called(&fake, Request::Stop));
+    assert!(!called(&fake, Request::Bass(1.0)));
+    assert_eq!(launches(&fake), usize::from(running));
+    assert_eq!(called(&fake, Request::Stop), running);
 }

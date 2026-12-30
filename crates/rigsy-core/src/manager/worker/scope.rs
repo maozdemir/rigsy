@@ -17,6 +17,12 @@ impl Worker {
         if self.status.read().unwrap().link != Link::Ready {
             return Ok(());
         }
+        if self.model.is_headset() {
+            if woke && !self.model.protocol.single_write_audio() {
+                self.config.headset = None;
+            }
+            return Ok(());
+        }
         if woke {
             self.config = DeviceConfig::default();
             self.last_sent.clear();
@@ -31,7 +37,7 @@ impl Worker {
             return Ok(());
         };
         let status = self.status.read().unwrap();
-        if status.link != Link::Ready {
+        if self.waiting_for_headset_status || status.link != Link::Ready {
             return Ok(());
         }
         let (config, baseline) = plan.resolved(&status);

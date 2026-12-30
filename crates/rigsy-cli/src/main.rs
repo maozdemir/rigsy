@@ -139,6 +139,9 @@ struct PointerArgs {
     /// Polling rate in Hz, from the mouse’s supported choices.
     #[arg(long)]
     poll_rate: Option<u16>,
+    /// Edit an existing app scope for the Pulsefire Dart.
+    #[arg(long)]
+    app: Option<String>,
     /// Also store the settings in the mouse's own memory.
     #[arg(long)]
     save: bool,

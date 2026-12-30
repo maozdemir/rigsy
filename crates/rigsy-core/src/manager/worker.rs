@@ -3,6 +3,8 @@ use super::*;
 mod universal_write;
 mod pointer;
 mod scope;
+#[cfg(test)]
+mod regressions;
 
 pub(super) struct Worker {
     model: &'static Model,
@@ -16,6 +18,7 @@ pub(super) struct Worker {
     last_frame_at: Option<Instant>,
     /// The device was off and is back; it may have missed or lost settings.
     woke: bool,
+    waiting_for_headset_status: bool,
     refresh_audio: bool,
     pending_auto_off: Option<u8>,
     audio_reply_unconfirmed: bool,
@@ -35,6 +38,7 @@ impl Worker {
             last_sent: Vec::new(),
             last_frame_at: None,
             woke: false,
+            waiting_for_headset_status: false,
             refresh_audio: false,
             pending_auto_off: None,
             audio_reply_unconfirmed: false,
@@ -58,6 +62,8 @@ impl Worker {
         }
         let mut next_ask = Instant::now();
         let mut next_frame = Instant::now();
+        // Let the first set of headset queries complete before applying a scope.
+        self.waiting_for_headset_status = self.model.is_headset();
         loop {
             let wait = next_frame.saturating_duration_since(Instant::now());
             match rx.recv_timeout(wait) {
@@ -87,11 +93,15 @@ impl Worker {
                     next_frame = Instant::now() + frame_time;
                     self.light()?;
                     self.listen()?;
+                    if Instant::now() < next_ask {
+                        self.waiting_for_headset_status = false;
+                    }
                     if std::mem::take(&mut self.refresh_audio) {
                         self.update_audio()?;
                     }
                     if std::mem::take(&mut self.woke) {
                         if self.plan.is_some() {
+                            self.waiting_for_headset_status = self.model.is_headset();
                             self.configure_base(true)?;
                         } else {
                             self.resend()?;
@@ -150,6 +160,9 @@ impl Worker {
     fn act(&mut self, cmd: Cmd) -> Result<(), TransportError> {
         match cmd {
             Cmd::Headset(s) => {
+                if self.headset_matches(s) {
+                    return Ok(());
+                }
                 if let Protocol::Universal(device) = self.model.protocol {
                     let status = self.status.read().unwrap();
                     if status.audio_write_locked || status.link != Link::Ready {
@@ -199,7 +212,7 @@ impl Worker {
         if self.model.has_pointer_settings() {
             let mut out = self.pointer_reports(Some((&old, &old_macros)));
             // Buttons no longer managed go back to what they do out of the box.
-            if self.plan.is_none() && old.buttons.is_some() && self.config.buttons.is_none() {
+            if old.buttons.is_some() && self.config.buttons.is_none() {
                 for b in Button::ALL {
                     out.extend(dart::bind(b, &b.default_binding(), &[]));
                 }
@@ -228,6 +241,23 @@ impl Worker {
             self.status.write().unwrap().frame.clear();
         }
         Ok(())
+    }
+
+    fn headset_matches(&self, setting: Setting) -> bool {
+        let status = self.status.read().unwrap();
+        match setting {
+            Setting::MicMuted(v) => status.mic_muted == Some(v),
+            Setting::Sidetone(v) => status.sidetone == Some(v),
+            Setting::SidetoneVolume(v) => status.sidetone_volume == Some(v),
+            Setting::AutoOff(v) => {
+                status.auto_off == Some(v) || status.auto_off_seconds == Some(u32::from(v) * 60)
+            }
+            Setting::VoicePrompts(v) => status.voice_prompts == Some(v),
+            Setting::Filters(v) => status.audio.as_ref().and_then(|a| a.value(AudioField::Filters)) == Some(v),
+            Setting::Polar(v) => status.polar_pattern == Some(v),
+            Setting::MonitorBalance(v) => status.monitor_balance == Some(v),
+            Setting::Band { .. } => false,
+        }
     }
 
     /// Sends every setting of the profile again.

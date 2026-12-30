@@ -95,8 +95,11 @@ impl Device {
     }
 
     fn alive(&self) -> bool {
-        self.status.read().unwrap().audio_write_locked
-            || self.worker.lock().unwrap().as_ref().is_some_and(|w| !w.is_finished())
+        self.status.read().unwrap().audio_write_locked || self.worker_running()
+    }
+
+    fn worker_running(&self) -> bool {
+        self.worker.lock().unwrap().as_ref().is_some_and(|w| !w.is_finished())
     }
 
     fn stop(&self) {
@@ -302,7 +305,9 @@ impl Manager {
             device.send(Cmd::Stop);
         }
         while Instant::now() < until
-            && (!scanner.is_finished() || devices.iter().any(|device| device.alive()))
+            && (!scanner.is_finished() || devices.iter().any(|device| {
+                !device.status.read().unwrap().audio_write_locked && device.worker_running()
+            }))
         {
             thread::sleep(Duration::from_millis(5));
         }
@@ -319,11 +324,13 @@ fn restore_devices(shared: &Shared, until: Instant) -> Vec<Arc<Device>> {
         }
         devices.clone()
     };
-    let pending: Vec<_> = devices.iter().map(|device| {
-        let (done, result) = mpsc::channel();
-        device.send(Cmd::Restore(done));
-        result
-    }).collect();
+    let pending: Vec<_> = devices.iter()
+        .filter(|device| !device.status.read().unwrap().audio_write_locked)
+        .map(|device| {
+            let (done, result) = mpsc::channel();
+            device.send(Cmd::Restore(done));
+            result
+        }).collect();
     for result in pending {
         let _ = result.recv_timeout(until.saturating_duration_since(Instant::now()));
     }

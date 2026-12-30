@@ -1,4 +1,5 @@
 use super::*;
+use crate::profile::PointerFields;
 
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 pub enum EditError {
@@ -51,6 +52,9 @@ pub fn set_for_with_everywhere(
     if *scope == Scope::Everywhere {
         changed.devices.clone_from(&edited.devices);
         changed.macros.clone_from(&edited.macros);
+        for (id, config) in &mut changed.devices {
+            config.mark_pointer_fields(touched_pointer(id, touched));
+        }
     } else {
         let i = index(profile, scope)?;
         let old = effective(profile, scope)?;
@@ -83,7 +87,11 @@ pub fn set_for_with_everywhere(
                 .filter(|(device, _)| *device == id)
                 .map(|(_, status)| status);
             let before = settings::snapshot(old.devices.get(id));
-            let after = settings::snapshot(edited.devices.get(id));
+            let mut after = edited.devices.get(id).cloned();
+            if let Some(config) = &mut after {
+                config.mark_pointer_fields(touched_pointer(id, touched));
+            }
+            let after = settings::snapshot(after.as_ref());
             let base = settings::snapshot(changed.devices.get(id));
             let patch = app.devices.entry(id.into()).or_default();
             for key in settings::keys() {
@@ -142,8 +150,21 @@ pub fn set_for_with_everywhere(
             }
             app.macros = (!own.is_empty()).then_some(own);
         }
+        let (_, warnings) = resolve(&changed, entry(&changed, scope)?);
+        if let Some(error) = warnings.into_iter().next() {
+            return Err(EditError::Invalid(error));
+        }
     }
     changed.validate()?;
     *profile = changed;
     Ok(())
+}
+
+fn touched_pointer(id: &str, touched: &[(&str, Setting)]) -> PointerFields {
+    let has = |setting| touched.contains(&(id, setting));
+    PointerFields {
+        dpi: has(Setting::Dpi),
+        poll_rate: has(Setting::PollRate),
+        low_battery_warning: has(Setting::LowBatteryWarning),
+    }
 }

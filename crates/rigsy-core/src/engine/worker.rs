@@ -119,11 +119,6 @@ impl<L: Launcher> Worker<L> {
     pub(super) fn drain(&mut self, mut latest: Preference, prefs: &mpsc::Receiver<Preference>) {
         while check_shutdown(&self.shutdown).is_ok() {
             match latest {
-                Preference::Restore(want, done) => {
-                    self.set(want);
-                    let _ = done.send(());
-                    return;
-                }
                 Preference::Apply(want) => match prefs.try_recv() {
                     Ok(next) => latest = next,
                     Err(_) => return self.set(want),

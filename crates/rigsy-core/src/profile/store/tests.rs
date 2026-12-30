@@ -165,6 +165,19 @@ fn broken_files_are_reported_not_fatal() {
 }
 
 #[test]
+fn saves_a_profile_without_extras_using_its_serialized_order_and_precision() {
+    let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+    let path = dir.path().join("profile.toml");
+    let mut profile = Profile::new("Desktop");
+    profile.devices.entry(crate::engine::DEVICE.into()).or_default().sound =
+        Some(crate::profile::SoundPrefs { bass: Some(0.7), ..Default::default() });
+    save_profile(&path, &profile).unwrap();
+    let text = fs::read_to_string(path).unwrap();
+    assert_eq!(text, toml::to_string_pretty(&profile).unwrap());
+    assert!(text.contains("bass = 0.7\n"));
+}
+
+#[test]
 fn loads_legacy_headset_equaliser_and_rejects_non_finite_gains() {
     let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
     let path = dir.path().join("legacy.toml");

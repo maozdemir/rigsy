@@ -21,7 +21,7 @@ pub(super) fn can_restore(setting: Setting, id: &str, status: Option<&Status>) -
         return true;
     }
     // Sound is scoped to Rigsy's engine, whose neutral settings are known.
-    if id == crate::engine::DEVICE {
+    if id == crate::engine::DEVICE && setting.key().starts_with("sound.") {
         return true;
     }
     READABLE.contains(&setting)
@@ -80,7 +80,12 @@ impl Baseline {
             if let Some(value) = base.or_else(|| (!was_owned).then(|| observed.get(key)).flatten()) {
                 self.values.insert(key.into(), value.clone());
             }
-            if let Some(want) = want.filter(|_| self.values.contains_key(key)) {
+            if base.is_some() && !requested.contains_key(key)
+                && (matches!(setting, Setting::Buttons) || key.starts_with("pointer."))
+            {
+                self.owned.remove(key);
+                patch.insert(key.into(), settings::unset());
+            } else if let Some(want) = want.filter(|_| self.values.contains_key(key)) {
                 self.owned.insert(key);
                 patch.insert(key.into(), want.clone());
             } else if self.owned.remove(key) && base.is_none() {

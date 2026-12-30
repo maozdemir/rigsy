@@ -2,6 +2,22 @@ use super::*;
 
 mod live_pointer;
 
+#[cfg(test)]
+#[test]
+fn dart_pointer_saves_the_polling_rate_in_the_named_app_scope() {
+    let Command::Pointer(args) = Cli::try_parse_from([
+        "rigsy", "pointer", "pulsefire-dart", "--poll-rate", "500", "--app", "Game",
+    ]).unwrap().command else { panic!("Expected the pointer command") };
+    let id = "pulsefire-dart";
+    let mut profile = Profile::new("Desktop");
+    let scope = rigsy_core::apps::add(&mut profile, "Game", ["game.exe"]).unwrap();
+    profile.devices.entry(id.into()).or_default().pointer = Some(profile::Pointer::default());
+    edit_dart_profile(&mut profile, id, &args).unwrap();
+    assert_eq!(profile.devices[id].pointer.as_ref().unwrap().poll_rate, PollRate::Hz1000);
+    let game = rigsy_core::apps::effective(&profile, &scope).unwrap();
+    assert_eq!(game.devices[id].pointer.as_ref().unwrap().poll_rate, PollRate::Hz500);
+}
+
 pub(super) fn activate(store: &Store, p: &Profile) -> Result<()> {
     let mut s = store.settings();
     s.active = p.name.clone();
@@ -211,6 +227,9 @@ pub(super) fn light(m: &Manager, store: &Store, a: LightArgs) -> Result<()> {
 
 pub(super) fn pointer(m: &Manager, store: &Store, a: PointerArgs) -> Result<()> {
     let d = find(m, &a.device)?;
+    if a.app.is_some() && !d.model.has_pointer_settings() {
+        bail!("Pointer app scopes are available for the Pulsefire Dart.");
+    }
     if d.model.has_live_pointer() {
         return live_pointer::command(m, store, &d, a);
     }
@@ -218,7 +237,62 @@ pub(super) fn pointer(m: &Manager, store: &Store, a: PointerArgs) -> Result<()> 
         bail!("DPI and polling rate cannot be changed on {}", d.model.name);
     }
     let mut p = active(store)?;
-    let ptr = p.devices.entry(d.id.clone()).or_default().pointer.get_or_insert_with(Default::default);
+    edit_dart_profile(&mut p, &d.id, &a)?;
+    store.save(&p)?;
+    if let Some(app) = &a.app {
+        say!("Saved to {app} in the {} profile.", p.name);
+        if !a.save {
+            return Ok(());
+        }
+    }
+    m.apply(&p);
+    drain(m);
+    if a.app.is_none() {
+        say!("Saved to the {} profile.", p.name);
+    }
+    if a.save {
+        d.save_onboard();
+        thread::sleep(Duration::from_millis(500));
+        if d.status().saves == 0 {
+            bail!("the mouse did not finish saving; check that it is awake and try again");
+        }
+        say!("Stored on the mouse.");
+    }
+    Ok(())
+}
+
+fn edit_dart_profile(profile: &mut Profile, id: &str, args: &PointerArgs) -> Result<()> {
+    use rigsy_core::apps::{self, Scope, Setting};
+
+    let fields = profile::PointerFields {
+        dpi: !args.dpi.is_empty() || args.stage.is_some(),
+        poll_rate: args.poll_rate.is_some(),
+        low_battery_warning: false,
+    };
+    if let Some(app) = &args.app {
+        let scope = Scope::App(app.clone());
+        let mut edited = apps::effective(profile, &scope).map_err(anyhow::Error::msg)?;
+        if fields.dpi || fields.poll_rate {
+            edit_dart_pointer(edited.devices.entry(id.into()).or_default(), args, fields)?;
+            let touched: Vec<_> = [(fields.dpi, Setting::Dpi), (fields.poll_rate, Setting::PollRate)]
+                .into_iter()
+                .filter_map(|(edited, setting)| edited.then_some((id, setting)))
+                .collect();
+            apps::set_for_settings(profile, &scope, &edited, &touched)?;
+        }
+    } else if fields.dpi || fields.poll_rate {
+        edit_dart_pointer(profile.devices.entry(id.into()).or_default(), args, fields)?;
+    }
+    Ok(())
+}
+
+fn edit_dart_pointer(
+    config: &mut profile::DeviceConfig, a: &PointerArgs, fields: profile::PointerFields,
+) -> Result<()> {
+    if config.pointer.is_none() {
+        config.pointer_fields = Some(profile::PointerFields::default());
+    }
+    let ptr = config.pointer.get_or_insert_with(Default::default);
     if !a.dpi.is_empty() {
         if a.dpi.len() > STAGES {
             bail!("the mouse has {STAGES} DPI stages");
@@ -240,18 +314,7 @@ pub(super) fn pointer(m: &Manager, store: &Store, a: PointerArgs) -> Result<()> 
     if let Some(hz) = a.poll_rate {
         ptr.poll_rate = PollRate::from_hz(hz).context("polling rate must be 125, 250, 500 or 1000")?;
     }
-    store.save(&p)?;
-    m.apply(&p);
-    drain(m);
-    say!("Saved to the {} profile.", p.name);
-    if a.save {
-        d.save_onboard();
-        thread::sleep(Duration::from_millis(500));
-        if d.status().saves == 0 {
-            bail!("the mouse did not finish saving; check that it is awake and try again");
-        }
-        say!("Stored on the mouse.");
-    }
+    config.mark_pointer_fields(fields);
     Ok(())
 }
 
