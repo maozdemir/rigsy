@@ -513,6 +513,10 @@ fn headset_cmd(m: &Manager, a: HeadsetArgs) -> Result<()> {
             bail!("{} does not support {s:?}", d.model.name);
         }
     }
+    if d.model.protocol == rigsy_core::protocol::Protocol::DisplayOnly {
+        println!("{} is shown in the window only; it has nothing to read or set here", d.model.name);
+        return Ok(());
+    }
     let changed = !settings.is_empty();
     for s in settings {
         d.set_headset(s);

@@ -258,11 +258,7 @@ impl Worker {
                         let ask = if self.model.protocol == Protocol::Dart {
                             vec![dart::ask_battery(), dart::ask_link()]
                         } else {
-                            let mut ask = headset::ask_all(self.model.protocol);
-                            if self.status.read().unwrap().shell_colour.is_none() {
-                                ask.extend(headset::ask_colour(self.model.protocol));
-                            }
-                            ask
+                            headset_questions(self.model.protocol, self.status.read().unwrap().shell_colour)
                         };
                         self.send(ask)?;
                     }
@@ -462,6 +458,15 @@ impl Worker {
             dart::Reply::ActiveStage(v) => s.active_stage = Some(v),
         }
     }
+}
+
+/// The shell colour never changes, so it is asked for only until answered.
+fn headset_questions(p: Protocol, colour: Option<ShellColour>) -> Vec<Report> {
+    let mut ask = headset::ask_all(p);
+    if colour.is_none() {
+        ask.extend(headset::ask_colour(p));
+    }
+    ask
 }
 
 fn headset_changes(old: &HeadsetPrefs, new: &HeadsetPrefs) -> Vec<Setting> {
@@ -863,11 +868,13 @@ mod tests {
 
     #[test]
     fn shell_colour_is_asked_for_until_answered() {
-        let (d, log) = rig("cloud-iii-s-wireless");
+        let (d, _) = rig("cloud-iii-s-wireless");
         wait("colour", || d.status().shell_colour == Some(ShellColour::BlackRed));
-        let asked = |cmd| log.lock().unwrap().iter().filter(|r| r.bytes[5] == cmd).count();
         d.stop();
-        assert_eq!(asked(0x4d), 1);
+        let asks = |colour| headset_questions(Protocol::CloudIIIS, colour).iter().any(|r| r.bytes[5] == 0x4d);
+        assert!(asks(None));
+        assert!(!asks(Some(ShellColour::BlackRed)));
+        assert!(!asks(Some(ShellColour::Unknown)));
     }
 
     #[test]

@@ -59,7 +59,7 @@ impl Pictures {
     }
 
     pub fn colour_choice(&self, ui: &mut Ui, d: &Device, settings: &mut Settings) {
-        if self.assembly.is_none() || d.simulated {
+        if !settings.device_pictures || self.assembly.is_none() || d.simulated {
             return;
         }
         let Some(set) = pictures::for_model(d.model.slug) else {
@@ -102,7 +102,12 @@ impl Pictures {
         settings: &Settings,
         area: Rect,
     ) -> Option<&TextureHandle> {
-        if !settings.device_pictures || d.simulated || self.assembly.is_none() {
+        if !settings.device_pictures {
+            // Turning pictures on again is a way to retry one that failed.
+            self.cache.retain(|_, entry| entry.texture.is_some());
+            return None;
+        }
+        if d.simulated || self.assembly.is_none() {
             return None;
         }
         let set = pictures::for_model(d.model.slug)?;
@@ -115,18 +120,25 @@ impl Pictures {
         let max_side = (pixels.ceil() as u32).clamp(128, 1024).next_power_of_two();
         self.receive(ui.ctx());
 
-        if self
+        let settled = self
             .cache
             .get(&name)
-            .is_some_and(|entry| entry.max_side >= max_side || entry.texture.is_none())
-        {
-            return self.cache.get(&name)?.texture.as_ref();
-        }
-        if self.loading.is_none() {
+            .is_some_and(|entry| entry.max_side >= max_side || entry.texture.is_none());
+        if !settled && self.loading.is_none() {
             let assembly = self.assembly.clone()?;
-            self.start(ui.ctx(), assembly, name, max_side);
+            self.start(ui.ctx(), assembly, name.clone(), max_side);
         }
-        None
+        // Keep showing a smaller picture while a larger one loads.
+        self.cache.get(&name)?.texture.as_ref()
+    }
+
+    /// Remembers a finished load. A failed one keeps the picture already there.
+    fn store(&mut self, name: String, max_side: u32, texture: Option<TextureHandle>) {
+        let entry = self.cache.entry(name).or_insert(Cached { max_side, texture: None });
+        entry.max_side = entry.max_side.max(max_side);
+        if texture.is_some() {
+            *entry = Cached { max_side, texture };
+        }
     }
 
     fn start(&mut self, ctx: &egui::Context, assembly: PathBuf, name: String, max_side: u32) {
@@ -147,13 +159,7 @@ impl Pictures {
                 result,
             });
         } else {
-            self.cache.insert(
-                name,
-                Cached {
-                    max_side,
-                    texture: None,
-                },
-            );
+            self.store(name, max_side, None);
         }
     }
 
@@ -166,7 +172,7 @@ impl Pictures {
         };
         if let Some(Loading { name, max_side, .. }) = self.loading.take() {
             let texture = image.map(|image| ctx.load_texture(&name, image, TextureOptions::LINEAR));
-            self.cache.insert(name, Cached { max_side, texture });
+            self.store(name, max_side, texture);
         }
     }
 }
@@ -223,6 +229,20 @@ mod tests {
         assert_eq!(scaled.pixels()[0].a(), 128);
         assert_eq!(decode_picture(&bytes, 32).unwrap().resolution(), [16, 8]);
         assert!(decode_picture(&bytes[..20], 4).is_none());
+    }
+
+    #[test]
+    fn a_failed_larger_load_keeps_the_picture() {
+        let ctx = egui::Context::default();
+        let image = ColorImage::from_rgba_unmultiplied([1, 1], &[1, 2, 3, 255]);
+        let texture = ctx.load_texture("p", image, TextureOptions::LINEAR);
+        let mut pictures = Pictures::new(true);
+        pictures.store("p".into(), 256, Some(texture));
+        pictures.store("p".into(), 512, None);
+        assert!(pictures.cache["p"].texture.is_some());
+        assert_eq!(pictures.cache["p"].max_side, 512);
+        drop(pictures);
+        ctx.tex_manager().write().take_delta().clear();
     }
 
     #[test]
