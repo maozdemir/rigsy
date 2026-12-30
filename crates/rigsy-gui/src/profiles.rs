@@ -3,14 +3,22 @@ use rigsy_core::profile::{read_profile, write, Profile, Settings, Store};
 
 use crate::{
     theme::*,
+    updates::Updates,
     widgets::{icon_button, primary, toggle, Icon},
 };
 
 #[derive(Default)]
 pub struct ProfilesUi {
+    pub updates: Option<Updates>,
     rename: Option<(usize, String)>,
     confirm_delete: Option<usize>,
     new_app: String,
+}
+
+impl ProfilesUi {
+    pub fn new(demo: bool, enabled: bool, ctx: &egui::Context) -> Self {
+        Self { updates: Updates::new(demo, enabled, ctx), ..Self::default() }
+    }
 }
 
 pub enum Action {
@@ -59,6 +67,9 @@ pub fn show(
         ui.add_space(10.0);
         toggle(ui, &mut settings.follow_apps, "Switch when a listed app is running");
     });
+    if let Some(updates) = &mut s.updates {
+        updates.settings(ui, &mut settings.check_updates);
+    }
     ui.add_space(10.0);
 
     let copies: Vec<(String, Profile)> =

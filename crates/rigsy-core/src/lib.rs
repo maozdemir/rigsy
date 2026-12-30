@@ -25,5 +25,6 @@ pub mod protocol;
 pub mod sim;
 pub mod transport;
 pub mod udev;
+pub mod updater;
 
 pub use color::Rgb;

@@ -120,6 +120,19 @@ devices and plug them back in:
 rigsy udev-rules | sudo tee /etc/udev/rules.d/70-rigsy.rules && sudo udevadm control --reload
 ```
 
+## Updates
+
+Rigsy checks the [latest release endpoint](https://api.github.com/repos/maozdemir/rigsy/releases/latest)
+on GitHub a few seconds after starting and every 24 hours while the window is
+open. The check sends the running Rigsy version in the user agent. In
+**Profiles**, turn off **Check for updates** to stop automatic checks, or use
+**Check now** to check by hand. Demo mode skips update checks.
+
+On Windows, Rigsy downloads and installs an update only after you click
+**Update**. Windows asks for permission to install it. The installer is unsigned.
+The SHA-256 check confirms that the download matches the file on GitHub.
+It cannot confirm who made the installer.
+
 ## Command line
 
 ```bash

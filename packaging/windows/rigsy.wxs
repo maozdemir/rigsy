@@ -15,6 +15,16 @@
     <Property Id="ARPPRODUCTICON" Value="Rigsy.ico" />
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/maozdemir/rigsy" />
     <Property Id="WIXUI_INSTALLDIR" Value="INSTALLDIR" />
+    <Property Id="RIGSY_RELAUNCH" Secure="yes" />
+
+    <!-- Run in the installing user's context, after the transaction commits. -->
+    <CustomAction Id="RelaunchRigsy" FileKey="AppExe" ExeCommand=""
+                  Execute="immediate" Impersonate="yes" Return="asyncNoWait" />
+    <InstallExecuteSequence>
+      <Custom Action="RelaunchRigsy" After="InstallFinalize">
+        RIGSY_RELAUNCH = "1" AND NOT REMOVE
+      </Custom>
+    </InstallExecuteSequence>
 
     <Directory Id="TARGETDIR" Name="SourceDir">
       <Directory Id="ProgramFiles64Folder">

@@ -295,6 +295,18 @@ pub struct Settings {
     /// Follow running apps listed in profiles.
     #[serde(default)]
     pub follow_apps: bool,
+    #[serde(default = "updates_on")]
+    pub check_updates: bool,
+}
+
+fn updates_on() -> bool {
+    true
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self { active: "Default".into(), follow_apps: false, check_updates: updates_on() }
+    }
 }
 
 #[derive(Debug, Error)]
@@ -419,7 +431,7 @@ impl Store {
         fs::read_to_string(self.dir.join("settings.toml"))
             .ok()
             .and_then(|s| toml::from_str(&s).ok())
-            .unwrap_or(Settings { active: "Default".into(), follow_apps: false })
+            .unwrap_or_default()
     }
 
     pub fn save_settings(&self, s: &Settings) -> Result<(), StoreError> {
@@ -593,7 +605,9 @@ mod tests {
         let default = dir.path().join("new");
         let old = Store::open(&legacy);
         old.save(&full()).unwrap();
-        old.save_settings(&Settings { active: full().name, follow_apps: true }).unwrap();
+        old.save_settings(&Settings {
+            active: full().name, follow_apps: true, ..Settings::default()
+        }).unwrap();
         Store::open(legacy.join("demo")).save(&Profile::new("Demo")).unwrap();
 
         let demo = resolve_config_dir(None, true, &default, &legacy).unwrap();

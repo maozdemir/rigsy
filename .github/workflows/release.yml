@@ -161,3 +161,11 @@ jobs:
           else
             gh release create "$TAG" rigsy-*-x64.msi --target "$GITHUB_SHA" --title "Rigsy ${TAG#v}" --generate-notes
           fi
+      - name: Check the updater's installer asset
+        shell: bash
+        run: |
+          gh api "repos/$GH_REPO/releases/tags/$TAG" |
+            jq -e --arg name "rigsy-${TAG#v}-x64.msi" '
+              any(.assets[]; .name == $name and
+                (.digest // "" | length == 71 and test("^sha256:[0-9a-fA-F]{64}$")))
+            '

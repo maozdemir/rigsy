@@ -7,6 +7,7 @@ mod profiles;
 mod sound;
 mod stage;
 mod theme;
+mod updates;
 mod widgets;
 
 use std::{
@@ -30,6 +31,7 @@ use rigsy_core::{
         dart::{Binding, Button},
         headset::{abilities, curve_name},
     },
+    updater::Verified,
     Rgb,
 };
 use lighting::LightUi;
@@ -54,10 +56,13 @@ fn main() -> anyhow::Result<()> {
             .set_description(e.to_string())
             .show();
     }
-    result
+    // The app has been dropped. Its sound worker has stopped and restored
+    // Windows audio before we start the installer.
+    let _locked = result?.and_then(updates::install);
+    Ok(())
 }
 
-fn run() -> anyhow::Result<()> {
+fn run() -> anyhow::Result<Option<Verified>> {
     let (mut demo, mut config) = (false, None);
     let mut args = std::env::args_os().skip(1);
     while let Some(a) = args.next() {
@@ -68,7 +73,7 @@ fn run() -> anyhow::Result<()> {
             }
             Some("--help" | "-h") => {
                 println!("{USAGE}");
-                return Ok(());
+                return Ok(None);
             }
             _ => anyhow::bail!("unknown option {}\n\n{USAGE}", a.to_string_lossy()),
         }
@@ -84,15 +89,19 @@ fn run() -> anyhow::Result<()> {
             .with_min_inner_size([940.0, 640.0]),
         ..Default::default()
     };
+    let pending_install = Arc::new(Mutex::new(None));
+    let install_on_exit = pending_install.clone();
     eframe::run_native(
         "rigsy",
         options,
         Box::new(move |cc| {
             theme::install(&cc.egui_ctx);
-            Ok(Box::new(App::new(demo, dir)))
+            Ok(Box::new(App::new(demo, dir, install_on_exit, &cc.egui_ctx)))
         }),
     )
-    .map_err(|e| anyhow::anyhow!("could not open a window: {e}"))
+    .map_err(|e| anyhow::anyhow!("could not open a window: {e}"))?;
+    let verified = pending_install.lock().unwrap().take();
+    Ok(verified)
 }
 
 /// Rigsy's mark: two posts with a line run between them.
@@ -214,6 +223,7 @@ struct App {
     light: LightUi,
     macro_ui: MacroUi,
     profiles_ui: ProfilesUi,
+    install_on_exit: Arc<Mutex<Option<Verified>>>,
     running: Running,
     save_wait: Option<(String, u32)>,
     /// Mouse button under the pointer on the Buttons tab.
@@ -221,7 +231,9 @@ struct App {
 }
 
 impl App {
-    fn new(demo: bool, dir: PathBuf) -> Self {
+    fn new(
+        demo: bool, dir: PathBuf, install_on_exit: Arc<Mutex<Option<Verified>>>, ctx: &egui::Context,
+    ) -> Self {
         let store = Store::open(dir);
         let mut settings = store.settings();
         let (mut list, bad) = store.load_all();
@@ -249,6 +261,7 @@ impl App {
         manager.apply(&list[current]);
         let sound = rigsy_core::engine::Engine::start(demo);
         sound.apply(&list[current]);
+        let profiles_ui = ProfilesUi::new(demo, settings.check_updates, ctx);
         App {
             manager,
             sound,
@@ -268,7 +281,8 @@ impl App {
             tab: Tab::Lighting,
             light: LightUi::default(),
             macro_ui: MacroUi::default(),
-            profiles_ui: ProfilesUi::default(),
+            profiles_ui,
+            install_on_exit,
             running: Running::start(),
             save_wait: None,
             lit: None,
@@ -812,6 +826,9 @@ impl eframe::App for App {
             .frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::symmetric(22, 9)))
             .show(ui, |ui| {
                 self.top_bar(ui);
+                if let Some(updates) = &mut self.profiles_ui.updates {
+                    updates.banner(ui);
+                }
                 if let Some(warning) = self.sound.status().output_warning {
                     ui.colored_label(WARN, warning);
                 }
@@ -857,6 +874,23 @@ impl eframe::App for App {
         if let Some(a) = act {
             self.handle(a);
         }
+        if !ctx.input(|i| i.viewport().close_requested()) {
+            let verified = self.profiles_ui.updates.as_mut().and_then(updates::Updates::poll);
+            if let Some(verified) = verified {
+                let profile_saved = if self.list[self.current] == self.saved {
+                    self.store.save(&self.saved).is_ok()
+                } else {
+                    self.commit();
+                    self.list[self.current] == self.saved
+                };
+                if profile_saved && self.store.save_settings(&self.settings).is_ok() {
+                    *self.install_on_exit.lock().unwrap() = Some(verified);
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                } else if let Some(updates) = &mut self.profiles_ui.updates {
+                    updates.save_failed();
+                }
+            }
+        }
 
         // Lights animate at the hardware's frame rate; otherwise just keep
         // battery levels and hot-plugging fresh.
@@ -868,6 +902,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.profiles_ui.updates = None;
         self.sound.request_stop();
         self.commit();
     }
