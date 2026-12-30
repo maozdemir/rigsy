@@ -138,7 +138,7 @@ impl App {
         }
 
         if d.model.has_live_pointer() {
-            ui.label(soft("Tested on real hardware for reading only"));
+            ui.label(soft("Battery and DPI tested on real hardware"));
         } else if !d.model.tested {
             ui.label(soft("Not tested on real hardware"));
         }

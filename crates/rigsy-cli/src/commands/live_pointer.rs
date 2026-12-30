@@ -15,6 +15,9 @@ pub(super) fn command(m: &Manager, store: &Store, d: &Device, args: PointerArgs)
     if args.dpi.is_empty() && args.poll_rate.is_none() {
         return show(before);
     }
+    if args.poll_rate.is_some() && before.onboard == Some(true) {
+        bail!("The mouse is using its own memory, which decides the polling rate. DPI can still be changed.");
+    }
     let mut profile = active(store)?;
     let settings = profile
         .devices

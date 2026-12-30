@@ -10,7 +10,7 @@ use crate::{theme::*, widgets::row};
 pub fn show(ui: &mut Ui, config: &mut DeviceConfig, d: &Device, status: &Status, profile: &str) {
     let live = &status.live_pointer;
     if live.onboard == Some(true) {
-        ui.label(soft("The mouse's own memory is in charge of its settings."));
+        ui.label(soft("The mouse is using its own memory. You can change its DPI here, but not its polling rate."));
     }
     for (i, notice) in [live.dpi_notice, live.rate_notice].into_iter().enumerate() {
         if let Some(notice) = notice.filter(|_| i == 0 || live.dpi_notice != live.rate_notice) {
@@ -46,6 +46,12 @@ pub fn show(ui: &mut Ui, config: &mut DeviceConfig, d: &Device, status: &Status,
         }
     }
     row(ui, "Polling rate", |ui| {
+        // Tested on a G502 X: the mouse keeps its own rate in this mode.
+        if live.onboard == Some(true) {
+            let rate = live.interval_ms.map_or_else(|| "Unavailable".into(), rate_label);
+            ui.label(format!("{rate}, set by the mouse"));
+            return;
+        }
         let mut rate = live.interval_ms;
         egui::ComboBox::from_id_salt("live rate")
             .selected_text(rate.map_or_else(|| "Unavailable".into(), rate_label))

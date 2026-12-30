@@ -58,7 +58,7 @@ pub(super) fn list(m: &Manager) {
             Link::Failed(e) => format!("stopped responding ({e})"),
         };
         let note = if d.model.has_live_pointer() {
-            " (Tested on real hardware for reading only)"
+            " (Battery and DPI tested on real hardware)"
         } else if d.model.has_logitech_battery() {
             " (Not tested on real hardware)"
         } else {
@@ -119,7 +119,7 @@ pub(super) fn models() {
             _ => {}
         }
         if m.has_live_pointer() {
-            can.push("battery, live DPI, polling rate (tested on real hardware for reading only)".into());
+            can.push("battery, live DPI, polling rate when the mouse allows it".into());
         } else if !m.tested {
             can.push("Not tested on real hardware".into());
         }
