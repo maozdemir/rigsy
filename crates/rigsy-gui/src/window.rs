@@ -57,6 +57,7 @@ impl eframe::App for App {
             self.notice = None;
         }
         let devices = self.manager.devices();
+        self.open_asked_page(&devices);
         egui::Panel::left("rail")
             .exact_size(280.0)
             .resizable(false)
@@ -97,6 +98,27 @@ impl eframe::App for App {
 }
 
 impl App {
+    fn open_asked_page(&mut self, devices: &[Arc<Device>]) {
+        let Some(asked) = self.open_page.take() else { return };
+        let (page, section) = asked.split_once('/').unwrap_or((&asked, ""));
+        match page {
+            "profiles" => self.view = View::Profiles,
+            "settings" => self.view = View::Settings,
+            slug => match devices.iter().find(|d| d.model.slug == slug) {
+                Some(device) => {
+                    self.open(device);
+                    let named = |tab: &(Tab, &str)| tab.1.to_lowercase().starts_with(section);
+                    if let Some(tab) = Tab::of(device).into_iter().find(named) {
+                        self.tab = tab.0;
+                    }
+                }
+                // Devices appear a moment after the window.
+                None if devices.is_empty() => self.open_page = Some(asked),
+                None => {}
+            },
+        }
+    }
+
     fn history_shortcuts(&mut self, ctx: &egui::Context) {
         if ctx.egui_wants_keyboard_input() {
             return;
@@ -250,7 +272,8 @@ impl App {
 
     fn header_actions(&mut self, ui: &mut Ui) {
         ui.allocate_ui_with_layout(
-            vec2(250.0, 32.0),
+            // The picker and two icon buttons, so they end at the page edge.
+            vec2(226.0, 32.0),
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
                 let choices: Vec<_> = self

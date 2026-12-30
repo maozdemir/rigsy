@@ -9,6 +9,8 @@ const USAGE: &str = "Usage: rigsy-gui [--demo] [--config DIR] [--tray]
 pub struct Launch {
     pub demo: bool,
     pub config: Option<PathBuf>,
+    /// Demo only, for photographing pages: `settings` or `cloud-iii-s-wireless/audio`.
+    pub page: Option<String>,
     #[cfg(any(windows, test))]
     tray: bool,
 }
@@ -18,6 +20,7 @@ impl Launch {
         let mut launch = Self {
             demo: false,
             config: None,
+            page: None,
             #[cfg(any(windows, test))]
             tray: false,
         };
@@ -29,6 +32,9 @@ impl Launch {
                         args.next()
                             .ok_or_else(|| anyhow::anyhow!("--config needs a folder"))?,
                     ));
+                }
+                Some("--page") => {
+                    launch.page = args.next().and_then(|page| page.into_string().ok());
                 }
                 Some("--tray") => {
                     #[cfg(any(windows, test))]

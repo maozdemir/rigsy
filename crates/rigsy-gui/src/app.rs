@@ -49,6 +49,7 @@ impl App {
             problem: None,
             notice: (!problems.is_empty()).then(|| (problems.join("\n"), true, Instant::now())),
             view: View::Home,
+            open_page: None,
             device: None,
             tab: Tab::Lighting,
             light: LightUi::default(),

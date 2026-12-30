@@ -2,6 +2,7 @@ use eframe::egui;
 use egui::{Color32, Response, Stroke, StrokeKind, Ui};
 
 mod controls;
+pub mod device_controls;
 mod edit;
 mod feedback;
 mod navigation;

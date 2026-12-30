@@ -96,8 +96,10 @@ fn paint_entry(ui: &Ui, response: &egui::Response, item: &NavItem<'_>, picked: b
     let secondary = painter.layout_no_wrap(item.status.into(), FontId::proportional(ty::SECONDARY),
         if warning { p.warn } else { p.ink_soft });
     let right = if stacked || item.status.is_empty() { rect.right() } else { rect.right() - secondary.size().x - 16.0 };
-    painter.with_clip_rect(Rect::from_min_max(pos2(x, rect.top()), pos2(right.max(x), rect.bottom())))
-        .text(pos2(x, y), Align2::LEFT_CENTER, item.name, FontId::proportional(ty::BODY), p.ink);
+    let mut name = egui::text::LayoutJob::simple_singleline(item.name.into(), FontId::proportional(ty::BODY), p.ink);
+    name.wrap = egui::text::TextWrapping::truncate_at_width((right - 6.0 - x).max(0.0));
+    let name = painter.layout_job(name);
+    painter.galley(pos2(x, y - name.size().y / 2.0), name, p.ink);
     let at = if stacked {
         pos2(x, rect.center().y + 9.0 - secondary.size().y / 2.0)
     } else {

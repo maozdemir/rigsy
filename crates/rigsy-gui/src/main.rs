@@ -104,7 +104,7 @@ fn open_window(launch: lifecycle::Launch) -> anyhow::Result<Option<(Verified, bo
     } else {
         (None, false)
     };
-    let lifecycle::Launch { demo, config, .. } = launch;
+    let lifecycle::Launch { demo, config, page, .. } = launch;
     // Demo edits stay out of the real configuration unless asked for.
     let relaunch = config.is_none();
     let dir = Store::config_dir(config, demo)?;
@@ -115,7 +115,7 @@ fn open_window(launch: lifecycle::Launch) -> anyhow::Result<Option<(Verified, bo
         window_options(),
         Box::new(move |cc| {
             ui::install(&cc.egui_ctx);
-            let app = App::new(
+            let mut app = App::new(
                 demo,
                 dir,
                 install_on_exit,
@@ -124,6 +124,7 @@ fn open_window(launch: lifecycle::Launch) -> anyhow::Result<Option<(Verified, bo
                 instance
                     .map(|instance| windows::Desktop::new(instance, start_hidden, &cc.egui_ctx)),
             );
+            app.open_page = page.filter(|_| demo);
             #[cfg(windows)]
             let app = windows::WindowApp::new(app);
             Ok(Box::new(app))
@@ -349,6 +350,7 @@ struct App {
     problem: Option<String>,
     notice: Option<(String, bool, Instant)>,
     view: View,
+    open_page: Option<String>,
     device: Option<String>,
     tab: Tab,
     light: LightUi,
