@@ -424,6 +424,13 @@ impl<L: Launcher> Worker<L> {
         let journal = self.launcher.audio_journal();
         if self.migrate_journal {
             if let Some(path) = &journal {
+                // While Halyard runs its engine, it still needs the file itself.
+                if self.legacy_journal(path).is_some()
+                    && !matches!(self.launcher.in_use(), Ok(false))
+                {
+                    self.restore_at = Some((self.clock)() + OWNERSHIP_POLL);
+                    return None;
+                }
                 if self.move_legacy_journal(path).is_err() {
                     self.restore_at = Some((self.clock)() + OWNERSHIP_POLL);
                     self.status.output_warning = Some("Can't move the saved Windows sound defaults.");
@@ -479,6 +486,13 @@ impl<L: Launcher> Worker<L> {
         };
         self.publish();
         recovered
+    }
+
+    /// The file an earlier Halyard left behind, unless there is a newer one.
+    fn legacy_journal(&self, path: &std::path::Path) -> Option<PathBuf> {
+        self.launcher
+            .legacy_audio_journal()
+            .filter(|old| !path.exists() && old.exists())
     }
 
     fn move_legacy_journal(&self, path: &std::path::Path) -> io::Result<()> {

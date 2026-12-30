@@ -417,7 +417,7 @@ fn remembers_and_restores_microphones_for_all_roles() {
 }
 
 #[test]
-fn moves_the_old_journal_at_startup_and_waits_to_restore() {
+fn takes_the_old_journal_only_once_its_engine_is_gone() {
     let (dir, fake, _) = fixture();
     let path = dir.path().join("new/engine/output.toml");
     let old = dir.path().join("old/engine/output.toml");
@@ -433,12 +433,14 @@ fn moves_the_old_journal_at_startup_and_waits_to_restore() {
     set_audio(&fake, FakeDefaults::switch_to_virtual);
 
     let mut worker = TestWorker::new(fake.clone());
-    assert_eq!(fs::read_to_string(&path).unwrap(), journal);
-    assert!(!old.exists());
+    // Halyard may still be running and needs its file to restore the sound itself.
+    assert_eq!(fs::read_to_string(&old).unwrap(), journal);
+    assert!(!path.exists());
     set_audio(&fake, |out| assert!(out.writes.is_empty()));
     fake.lock().unwrap().busy = false;
     worker.tick(Instant::now() + Duration::from_secs(6));
     assert_restored(&fake, &path, &[(0, ORIGINAL[0]), (1, ORIGINAL[1]), (2, ORIGINAL[2])]);
+    assert!(!old.exists());
 }
 
 #[test]

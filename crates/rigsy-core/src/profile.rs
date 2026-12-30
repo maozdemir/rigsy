@@ -486,7 +486,8 @@ fn copy_config(legacy: &Path, default: &Path) -> io::Result<()> {
 fn copy_config_contents(from: &Path, to: &Path) -> io::Result<()> {
     for entry in fs::read_dir(from)? {
         let entry = entry?;
-        let kind = entry.file_type()?;
+        // Follows links, as reading the profiles does.
+        let kind = fs::metadata(entry.path())?;
         let dest = to.join(entry.file_name());
         if kind.is_dir() {
             fs::create_dir(&dest)?;
@@ -617,6 +618,20 @@ mod tests {
         let legacy = dir.path().join("halyard/config");
         let default = dir.path().join("rigsy/config");
         Store::open(&legacy).save(&full()).unwrap();
+        resolve_config_dir(None, false, &default, &legacy).unwrap();
+        assert_eq!(Store::open(default).load(&full().name).unwrap(), full());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn migration_follows_linked_profiles() {
+        let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let legacy = dir.path().join("old");
+        let default = dir.path().join("new");
+        Store::open(dir.path().join("dotfiles")).save(&full()).unwrap();
+        fs::create_dir(&legacy).unwrap();
+        std::os::unix::fs::symlink(dir.path().join("dotfiles/profiles"), legacy.join("profiles"))
+            .unwrap();
         resolve_config_dir(None, false, &default, &legacy).unwrap();
         assert_eq!(Store::open(default).load(&full().name).unwrap(), full());
     }
