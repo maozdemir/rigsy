@@ -197,6 +197,36 @@ fn dropping_engine_sets_shutdown_and_discards_queued_changes() {
 }
 
 #[test]
+fn engine_can_stop_before_its_owner_drops_it() {
+    let fake = FakeLink::default();
+    let link = fake.clone();
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let stopping = shutdown.clone();
+    let (desired, prefs) = mpsc::channel();
+    let (ready, started) = mpsc::channel();
+    let (finished, stopped) = mpsc::channel();
+    let thread = thread::spawn(move || {
+        let mut worker = Worker::new(link, stopping, Instant::now);
+        worker.set(bass(2.0));
+        ready.send(()).unwrap();
+        worker.run(&prefs);
+        finished.send(()).unwrap();
+    });
+    let engine = Engine {
+        desired,
+        status: Arc::new(Mutex::new(Status::new(State::Off))),
+        thread: Some(thread),
+        shutdown,
+    };
+    started.recv_timeout(Duration::from_secs(1)).unwrap();
+    engine.request_stop();
+    let result = stopped.recv_timeout(Duration::from_millis(500));
+    drop(engine);
+    result.unwrap();
+    assert!(called(&fake, Request::Stop));
+}
+
+#[test]
 fn failed_link_checks_ownership_before_the_scheduled_scan() {
     let fake = FakeLink::default();
     let mut worker = TestWorker::new(fake.clone());

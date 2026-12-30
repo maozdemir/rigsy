@@ -72,6 +72,7 @@ enum Event {
 struct Fake {
     events: Vec<Event>,
     busy: bool,
+    busy_checks: Cell<usize>,
     owned: bool,
     crashed: bool,
     broken: bool,
@@ -90,7 +91,13 @@ impl Launcher for FakeLink {
     }
     fn in_use(&self) -> Result<bool, String> {
         let fake = self.lock().unwrap();
-        Ok(fake.busy || fake.owned)
+        let remaining = fake.busy_checks.get();
+        fake.busy_checks.set(remaining.saturating_sub(1));
+        match remaining {
+            1 => Err("Process check failed".into()),
+            0 => Ok(fake.busy || fake.owned),
+            _ => Ok(true),
+        }
     }
     fn endpoints(&mut self) -> Result<Endpoints, String> {
         let fake = self.lock().unwrap();

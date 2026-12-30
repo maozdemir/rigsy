@@ -207,6 +207,13 @@ impl Engine {
             .map(|s| s.clone())
             .unwrap_or_else(|_| Status::new(State::Failed("The sound worker stopped.".into())))
     }
+
+    /// Signals the sound worker and wakes it if it is waiting for preferences.
+    pub fn request_stop(&self) {
+        if !self.shutdown.swap(true, Ordering::AcqRel) {
+            let _ = self.desired.send(SoundPrefs::neutral());
+        }
+    }
 }
 
 impl Status {
@@ -223,9 +230,7 @@ impl Status {
 
 impl Drop for Engine {
     fn drop(&mut self) {
-        self.shutdown.store(true, Ordering::Release);
-        let (unused, _) = mpsc::channel();
-        drop(std::mem::replace(&mut self.desired, unused));
+        self.request_stop();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }

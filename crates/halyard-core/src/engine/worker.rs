@@ -16,6 +16,8 @@ const STOP_DELAY: Duration = Duration::from_secs(1);
 pub(super) const DEVICE_TIMEOUT: Duration = Duration::from_secs(30);
 /// Stopping has taken 1.9 s; cutting it short leaves Windows on a silent output.
 const STOP_TIMEOUT: Duration = Duration::from_secs(5);
+const SHUTDOWN_RESTORE_LIMIT: Duration = Duration::from_millis(500);
+const SHUTDOWN_RESTORE_POLL: Duration = Duration::from_millis(50);
 const OUTPUT_WARNING: &str = "Choose your headset in Windows sound settings.";
 
 pub(super) struct Worker<L> {
@@ -91,7 +93,16 @@ impl<L: Launcher> Worker<L> {
             }
             self.tick();
         }
-        self.stop();
+        self.shutdown.store(true, Ordering::Release);
+        let mut waiting_for_engine = self.stop();
+        let deadline = Instant::now() + SHUTDOWN_RESTORE_LIMIT;
+        while waiting_for_engine && Instant::now() + SHUTDOWN_RESTORE_POLL < deadline {
+            thread::sleep(SHUTDOWN_RESTORE_POLL);
+            if Instant::now() >= deadline {
+                break;
+            }
+            waiting_for_engine = self.recover_output().is_none();
+        }
     }
 
     pub(super) fn drain(&mut self, mut latest: SoundPrefs, prefs: &mpsc::Receiver<SoundPrefs>) {
@@ -186,10 +197,10 @@ impl<L: Launcher> Worker<L> {
     }
 
     fn start_inner(&mut self) -> Result<Option<String>, String> {
-        if !self.recover_output() {
+        let Some(restored) = self.recover_output() else {
             self.state(State::InUse, Some(OWNERSHIP_POLL));
             return Ok(None);
-        }
+        };
         self.endpoints = self.launcher.endpoints()?;
         self.status.spatial_output = Some(self.endpoints.spatial);
         let Some(output) = self.endpoints.output.clone() else {
@@ -203,8 +214,9 @@ impl<L: Launcher> Worker<L> {
         self.state(State::Starting, None);
         check_shutdown(&self.shutdown).map_err(|e| e.to_string())?;
         if let Some(path) = self.launcher.output_journal() {
-            output::remember(&path, self.launcher.output_audio()?)?;
+            output::remember(&path, self.launcher.output_audio()?, restored)?;
         }
+        self.restore_at = None;
         check_shutdown(&self.shutdown).map_err(|e| e.to_string())?;
         let mut child = self.launcher.launch()?;
         let result = child.connect(&self.shutdown);
@@ -323,7 +335,7 @@ impl<L: Launcher> Worker<L> {
         Ok(())
     }
 
-    fn stop(&mut self) {
+    fn stop(&mut self) -> bool {
         if let Some(mut transport) = self.transport.take() {
             let shutting_down = check_shutdown(&self.shutdown).is_err();
             let timeout = if shutting_down {
@@ -349,7 +361,7 @@ impl<L: Launcher> Worker<L> {
         if let Some(mut child) = self.child.take() {
             child.finish(&self.shutdown);
         }
-        self.recover_output();
+        let waiting_for_engine = self.recover_output().is_none();
         self.settings.clear();
         self.status.rejected_settings.clear();
         self.status.mic_waiting = false;
@@ -357,34 +369,48 @@ impl<L: Launcher> Worker<L> {
         self.stop_at = None;
         self.ownership_at = None;
         self.publish();
+        waiting_for_engine
     }
 
     // Keep the journal while an engine might still own the Windows defaults.
-    fn recover_output(&mut self) -> bool {
+    // A successful role can be refreshed at the next start. None means wait for ownership.
+    fn recover_output(&mut self) -> Option<[bool; output::ROLE_COUNT]> {
         self.restore_at = None;
-        let Some(path) = self.launcher.output_journal() else {
-            return true;
-        };
-        match path.try_exists() {
-            Ok(false) => return true,
-            Ok(true) => {}
-            Err(_) => {
-                self.status.output_warning = Some(OUTPUT_WARNING);
-                return true;
+        let recovered = match self.launcher.output_journal() {
+            Some(path) if !matches!(path.try_exists(), Ok(false)) => {
+                self.restore_at = Some((self.clock)() + OWNERSHIP_POLL);
+                if matches!(self.launcher.in_use(), Ok(false)) {
+                    let restored = self.launcher.output_audio().map_or(
+                        [false; output::ROLE_COUNT],
+                        |audio| output::restore(&path, audio),
+                    );
+                    let removed = restored.iter().all(|&ok| ok) && match fs::remove_file(path) {
+                        Ok(()) => true,
+                        Err(e) => e.kind() == io::ErrorKind::NotFound,
+                    };
+                    if removed {
+                        self.restore_at = None;
+                        self.status.output_warning = None;
+                    } else {
+                        self.status.output_warning = Some(OUTPUT_WARNING);
+                    }
+                    Some(restored)
+                } else {
+                    None
+                }
             }
+            _ => {
+                self.status.output_warning = None;
+                Some([true; output::ROLE_COUNT])
+            }
+        };
+        if self.status.output_warning.is_some()
+            && self.launcher.output_audio().is_ok_and(|audio| output::no_virtual_defaults(audio))
+        {
+            self.status.output_warning = None;
         }
-        if !matches!(self.launcher.in_use(), Ok(false)) {
-            self.restore_at = Some((self.clock)() + OWNERSHIP_POLL);
-            return false;
-        }
-        let restored = self
-            .launcher
-            .output_audio()
-            .is_ok_and(|audio| output::restore(&path, audio));
-        let removed = fs::remove_file(path).is_ok();
-        self.status.output_warning = (!(restored && removed)).then_some(OUTPUT_WARNING);
         self.publish();
-        true
+        recovered
     }
 
     fn failed(&mut self, reason: String) {

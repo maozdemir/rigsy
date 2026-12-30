@@ -10,7 +10,14 @@ pub(super) struct Output {
 }
 
 pub(super) fn is_virtual(name: &str) -> bool {
-    name.ends_with("(HyperX Virtual Audio Device)")
+    let Some((_, label)) = name.rsplit_once('(') else {
+        return false;
+    };
+    let label = match label.split_once("- ") {
+        Some((number, label)) if !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()) => label,
+        _ => label,
+    };
+    label == "HyperX Virtual Audio Device)"
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -19,14 +26,18 @@ struct SavedOutputs {
     ids: [String; ROLE_COUNT],
 }
 
-pub(super) fn remember(path: &Path, audio: &mut dyn OutputAudio) -> Result<(), String> {
-    let mut saved = SavedOutputs::default();
+pub(super) fn remember(
+    path: &Path,
+    audio: &mut dyn OutputAudio,
+    restored: [bool; ROLE_COUNT],
+) -> Result<(), String> {
+    let mut saved = read_saved(path);
     for (role, id) in saved.ids.iter_mut().enumerate() {
-        if let Some(current) = audio.default_output(role)? {
-            *id = if is_virtual(&current.name) {
-                audio.headset_output()?.unwrap_or_default()
-            } else {
-                current.id
+        if restored[role] {
+            *id = match audio.default_output(role)? {
+                Some(current) if is_virtual(&current.name) => audio.headset_output()?.unwrap_or_default(),
+                Some(current) => current.id,
+                None => String::new(),
             };
         }
     }
@@ -48,16 +59,20 @@ pub(super) fn remember(path: &Path, audio: &mut dyn OutputAudio) -> Result<(), S
     })
 }
 
-pub(super) fn restore(path: &Path, audio: &mut dyn OutputAudio) -> bool {
-    let saved = fs::read_to_string(path)
+fn read_saved(path: &Path) -> SavedOutputs {
+    fs::read_to_string(path)
         .ok()
-        .and_then(|text| toml::from_str::<SavedOutputs>(&text).ok());
-    let mut succeeded = saved.is_some();
-    let saved = saved.unwrap_or_default();
-    for (role, id) in saved.ids.iter().enumerate() {
-        succeeded &= restore_role(audio, role, id).is_ok();
-    }
-    succeeded
+        .and_then(|text| toml::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+pub(super) fn restore(path: &Path, audio: &mut dyn OutputAudio) -> [bool; ROLE_COUNT] {
+    let saved = read_saved(path);
+    std::array::from_fn(|role| restore_role(audio, role, &saved.ids[role]).is_ok())
+}
+
+pub(super) fn no_virtual_defaults(audio: &dyn OutputAudio) -> bool {
+    (0..ROLE_COUNT).all(|role| matches!(virtual_default(audio, role), Ok(false)))
 }
 
 fn restore_role(audio: &mut dyn OutputAudio, role: usize, id: &str) -> Result<(), String> {

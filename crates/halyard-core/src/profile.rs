@@ -366,23 +366,25 @@ impl Store {
 
     pub fn load(&self, name: &str) -> Result<Profile, StoreError> {
         let path = self.path_of(name);
-        if !path.exists() {
-            return Err(StoreError::Missing(name.into()));
+        match path.symlink_metadata() {
+            Ok(_) => read_profile(&path),
+            Err(source) if source.kind() == io::ErrorKind::NotFound => Err(StoreError::Missing(name.into())),
+            Err(source) => Err(StoreError::Io { path, source }),
         }
-        read_profile(&path)
     }
 
     pub fn save(&self, p: &Profile) -> Result<(), StoreError> {
-        p.validate().map_err(StoreError::Refused)?;
-        write(&self.path_of(&p.name), p)
+        save_profile(&self.path_of(&p.name), p)
     }
 
     /// Saves a profile that must not replace another.
     pub fn create(&self, p: &Profile) -> Result<(), StoreError> {
-        if self.path_of(&p.name).exists() {
-            return Err(StoreError::Exists(p.name.clone()));
+        let path = self.path_of(&p.name);
+        match path.symlink_metadata() {
+            Ok(_) => Err(StoreError::Exists(p.name.clone())),
+            Err(source) if source.kind() == io::ErrorKind::NotFound => self.save(p),
+            Err(source) => Err(StoreError::Io { path, source }),
         }
-        self.save(p)
     }
 
     pub fn rename(&self, p: &mut Profile, to: &str) -> Result<(), StoreError> {
@@ -422,9 +424,28 @@ pub fn read_profile(path: &Path) -> Result<Profile, StoreError> {
     let text =
         fs::read_to_string(path).map_err(|source| StoreError::Io { path: path.into(), source })?;
     let invalid = |reason: String| StoreError::Invalid { path: path.into(), reason };
-    let p: Profile = toml::from_str(&text).map_err(|e| invalid(e.message().into()))?;
+    let mut p: Profile = toml::from_str(&text).map_err(|e| invalid(e.message().into()))?;
+    let headset_gains = p.devices.values_mut()
+        .filter_map(|d| d.headset.as_mut()?.equalizer.as_mut())
+        .flatten();
+    for gain in headset_gains {
+        if gain.is_finite() {
+            *gain = gain.clamp(-GAIN_MAX, GAIN_MAX);
+        }
+    }
     p.validate().map_err(invalid)?;
     Ok(p)
+}
+
+/// Saves a profile, preserving any existing file that cannot be loaded.
+pub fn save_profile(path: &Path, p: &Profile) -> Result<(), StoreError> {
+    p.validate().map_err(StoreError::Refused)?;
+    match path.symlink_metadata() {
+        Ok(_) => { read_profile(path)?; }
+        Err(source) if source.kind() == io::ErrorKind::NotFound => {}
+        Err(source) => return Err(StoreError::Io { path: path.into(), source }),
+    }
+    write(path, p)
 }
 
 /// Writes next to the target and renames, so a crash cannot leave half a file.
@@ -508,6 +529,34 @@ mod tests {
         fs::write(dir.path().join("profiles/bad.toml"), "name = 3").unwrap();
         let (ok, bad) = store.load_all();
         assert_eq!((ok.len(), bad.len()), (1, 1));
+    }
+
+    #[test]
+    fn loads_legacy_headset_equaliser_and_rejects_non_finite_gains() {
+        let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let path = dir.path().join("legacy.toml");
+        for (gain, expected) in [("12.0", Some(GAIN_MAX)), ("nan", None), ("inf", None), ("-inf", None)] {
+            fs::write(&path, format!("name = 'Legacy'\n[devices.headset.headset]\nequalizer = [{gain}, -12.0, 1.5, 0, 0, 0, 0, 0, 0, 0]\n")).unwrap();
+            if let Some(gain) = expected {
+                let p = read_profile(&path).unwrap();
+                let eq = p.devices["headset"].headset.as_ref().unwrap().equalizer.unwrap();
+                assert_eq!(eq, [gain, -GAIN_MAX, 1.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+            } else {
+                assert!(read_profile(&path).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn save_refuses_to_replace_an_unreadable_profile() {
+        let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let store = Store::open(dir.path());
+        let path = store.path_of("Default");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "name = 3").unwrap();
+        let result = store.save(&Profile::new("Default"));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "name = 3");
+        assert!(result.unwrap_err().to_string().contains(&*path.to_string_lossy()));
     }
 
     #[test]

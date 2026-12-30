@@ -59,6 +59,8 @@ Windows switches its default output to **NGENUITY - 8 Channel Spatial** while
 the engine runs. Halyard switches it back afterwards. Set apps with their own
 output choice to use it too.
 
+If Halyard was ended abruptly and there is no sound, open Halyard again or pick the headset in Windows sound settings.
+
 For microphone clean-up, choose **NGENUITY - Microphone**
 in your apps (it may appear as **NGENUITY - Microphone Mix**).
 

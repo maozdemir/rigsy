@@ -25,7 +25,7 @@ use halyard_core::{
     autoswitch::{self, Watcher},
     effects::{Effect, Lighting},
     manager::{Device, Link, Manager, Source, Status},
-    profile::{DeviceConfig, Profile, Settings, Store},
+    profile::{DeviceConfig, Profile, Settings, Store, StoreError},
     protocol::{
         dart::{Binding, Button},
         headset::{abilities, curve_name},
@@ -228,14 +228,21 @@ impl App {
         let store = Store::open(dir);
         let mut settings = store.settings();
         let (mut list, bad) = store.load_all();
-        let mut notice = bad.first().map(|e| (format!("Skipped a profile. {e}"), true, Instant::now()));
+        let mut problems: Vec<_> = bad.iter().map(|e| format!("Can't read profile. {e}")).collect();
         if list.is_empty() {
             let mut p = Profile::new("Default");
             if demo {
                 seed_demo(&mut p);
             }
-            if let Err(e) = store.save(&p) {
-                notice = Some((format!("Can't save profiles. {e}"), true, Instant::now()));
+            for n in 2.. {
+                match store.create(&p) {
+                    Ok(()) => break,
+                    Err(StoreError::Exists(_)) => p.name = format!("Default {n}"),
+                    Err(e) => {
+                        problems.push(format!("Can't save profiles. {e}"));
+                        break;
+                    }
+                }
             }
             list.push(p);
         }
@@ -258,7 +265,7 @@ impl App {
             redo: Vec::new(),
             changed_at: None,
             problem: None,
-            notice,
+            notice: (!problems.is_empty()).then(|| (problems.join("\n"), true, Instant::now())),
             view: View::Device,
             device: None,
             tab: Tab::Lighting,
@@ -864,6 +871,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.sound.request_stop();
         self.commit();
     }
 }

@@ -9,6 +9,9 @@ use std::{
     time::Duration,
 };
 
+#[cfg(windows)]
+mod console;
+
 use anyhow::{bail, Context, Result};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use halyard_core::{
@@ -244,7 +247,7 @@ fn main() -> Result<()> {
             note_live(&p);
         }
         Command::Profile(ProfileCmd::Export { name, file }) => {
-            profile::write(&file, &store.load(&name)?)?;
+            profile::save_profile(&file, &store.load(&name)?)?;
             say!("Wrote {}.", file.display());
         }
         Command::Profile(ProfileCmd::Import { file }) => {
@@ -252,7 +255,7 @@ fn main() -> Result<()> {
             store.create(&p)?;
             say!("Added {}.", p.name);
         }
-        Command::Run { follow_apps } => run(&connect(), &store, follow_apps, cli.demo)?,
+        Command::Run { follow_apps } => run(connect(), &store, follow_apps, cli.demo)?,
         Command::UdevRules => print!("{}", udev::rules()),
     }
     Ok(())
@@ -522,18 +525,45 @@ fn headset_cmd(m: &Manager, a: HeadsetArgs) -> Result<()> {
     Ok(())
 }
 
-fn run(m: &Manager, store: &Store, follow: bool, demo: bool) -> Result<()> {
-    let stop = Arc::new(AtomicBool::new(false));
-    let flag = stop.clone();
-    ctrlc::set_handler(move || flag.store(true, Ordering::Relaxed))?;
-    let watcher = autoswitch::Watcher;
+fn run(m: Manager, store: &Store, follow: bool, demo: bool) -> Result<()> {
+    #[cfg(windows)]
+    let stop = console::install()?;
+    #[cfg(not(windows))]
+    let flag = Arc::new(AtomicBool::new(false));
+    #[cfg(not(windows))]
+    let stop = {
+        let signal = flag.clone();
+        ctrlc::set_handler(move || signal.store(true, Ordering::Release))?;
+        flag.as_ref()
+    };
     let sound = Engine::start(demo);
+    let result = run_profiles(&m, store, follow, &sound, stop);
+    sound.request_stop();
+    thread::scope(|scope| {
+        scope.spawn(move || drop(m));
+        drop(sound);
+        #[cfg(windows)]
+        console::finish();
+    });
+    result
+}
+
+fn run_profiles(m: &Manager, store: &Store, follow: bool, sound: &Engine, stop: &AtomicBool) -> Result<()> {
+    // Returning on a closed pipe lets run finish restoring the output.
+    macro_rules! report {
+        ($($t:tt)*) => {
+            if writeln!(std::io::stdout(), $($t)*).is_err() {
+                return Ok(());
+            }
+        };
+    }
+    let watcher = autoswitch::Watcher;
     let mut sound_state = engine::State::Off;
     let mut mic_waiting = false;
     let mut rejected_settings = Vec::new();
     let mut output_warning = None;
     let mut showing: Option<Profile> = None;
-    while !stop.load(Ordering::Relaxed) {
+    while !stop.load(Ordering::Acquire) {
         // Reading from disk each round picks up edits made in the app.
         let mut want = active(store)?;
         if follow || store.settings().follow_apps {
@@ -544,7 +574,7 @@ fn run(m: &Manager, store: &Store, follow: bool, demo: bool) -> Result<()> {
         }
         if showing.as_ref() != Some(&want) {
             if showing.as_ref().map(|p| &p.name) != Some(&want.name) {
-                say!("Applying {}.", want.name);
+                report!("Applying {}.", want.name);
             }
             m.apply(&want);
             sound.apply(&want);
@@ -552,25 +582,25 @@ fn run(m: &Manager, store: &Store, follow: bool, demo: bool) -> Result<()> {
         }
         let status = sound.status();
         if status.state != sound_state {
-            say!("Sound engine: {}", status.state);
+            report!("Sound engine: {}", status.state);
             sound_state = status.state;
         }
         if status.mic_waiting && !mic_waiting {
-            say!("Mic clean-up is waiting for the headset microphone.");
+            report!("Mic clean-up is waiting for the headset microphone.");
         }
         mic_waiting = status.mic_waiting;
         for setting in &status.rejected_settings {
             if !rejected_settings.contains(setting) {
-                say!("{setting}");
+                report!("{setting}");
             }
         }
         rejected_settings = status.rejected_settings;
         if let Some(warning) = status.output_warning.filter(|warning| Some(*warning) != output_warning) {
-            say!("{warning}");
+            report!("{warning}");
         }
         output_warning = status.output_warning;
         for _ in 0..20 {
-            if stop.load(Ordering::Relaxed) {
+            if stop.load(Ordering::Acquire) {
                 break;
             }
             thread::sleep(Duration::from_millis(100));

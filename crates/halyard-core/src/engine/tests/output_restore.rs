@@ -163,7 +163,7 @@ fn recovers_on_startup_without_a_headset_and_waits_for_another_engine() {
             fake.busy = busy;
             fake.endpoints = Some(Endpoints::default());
             let out = fake.output.as_mut().unwrap();
-            out.switch_to_virtual();
+            out.defaults = ["spatial", "monitor", "chat"];
             out.headset = false;
         }
         let mut worker = TestWorker::new(fake.clone());
@@ -186,7 +186,7 @@ fn recovers_on_startup_without_a_headset_and_waits_for_another_engine() {
 }
 
 #[test]
-fn set_failure_warns_and_does_not_skip_other_roles_or_hold_up_closing() {
+fn set_failure_keeps_journal_and_does_not_skip_other_roles_or_hold_up_closing() {
     let (_dir, fake, path) = fixture();
     set_audio(&fake, |out| out.fail = true);
     let mut worker = TestWorker::new(fake.clone());
@@ -194,15 +194,110 @@ fn set_failure_warns_and_does_not_skip_other_roles_or_hold_up_closing() {
     let (tx, rx) = mpsc::channel();
     drop(tx);
     worker.run(&rx);
-    assert_restored(
-        &fake,
-        &path,
-        &[(0, ORIGINAL[0]), (1, ORIGINAL[1]), (2, ORIGINAL[2])],
+    assert!(path.is_file());
+    assert_eq!(
+        fake.lock().unwrap().output.as_ref().unwrap().writes,
+        [(0, ORIGINAL[0].into()), (1, ORIGINAL[1].into()), (2, ORIGINAL[2].into())],
     );
     assert_eq!(
         worker.status.output_warning,
         Some("Choose your headset in Windows sound settings.")
     );
+}
+
+#[test]
+fn start_recovers_then_refreshes_only_roles_that_succeeded() {
+    let (_dir, fake, path) = fixture();
+    fs::write(&path, "ids = ['old speakers', 'monitor', 'call speakers']").unwrap();
+    set_audio(&fake, |out| {
+        out.defaults = ["spatial", "new monitor", "chat"];
+        out.fail = true;
+    });
+    let mut worker = TestWorker::new(fake.clone());
+    worker.set(bass(2.0), Instant::now());
+    let contents = fs::read_to_string(&path).unwrap();
+    assert!(contents.contains("old speakers"));
+    assert!(contents.contains("new monitor"));
+    assert!(matches!(worker.status.state, State::Running { .. }));
+}
+
+#[test]
+fn corrupt_journal_uses_headset_and_is_removed_on_success() {
+    let (_dir, fake, path) = fixture();
+    fs::write(&path, "corrupt").unwrap();
+    set_audio(&fake, FakeAudio::switch_to_virtual);
+    let worker = TestWorker::new(fake.clone());
+    assert_restored(&fake, &path, &[(0, "headset"), (1, "headset"), (2, "headset")]);
+    assert!(worker.status.output_warning.is_none());
+}
+
+#[test]
+fn failed_restore_retries_and_clears_warning_when_audio_is_back() {
+    for removed in [false, true] {
+        let (_dir, fake, path) = fixture();
+        fs::write(&path, "ids = ['speakers', 'monitor', 'call speakers']").unwrap();
+        set_audio(&fake, |out| {
+            out.switch_to_virtual();
+            out.fail = true;
+        });
+        let mut worker = TestWorker::new(fake.clone());
+        assert!(worker.status.output_warning.is_some());
+        if removed {
+            fs::remove_file(&path).unwrap();
+        } else {
+            set_audio(&fake, |out| out.defaults = ORIGINAL);
+        }
+        worker.tick(Instant::now() + Duration::from_secs(6));
+        assert!(worker.status.output_warning.is_none());
+        assert!(!path.exists());
+    }
+}
+
+#[test]
+fn numbered_virtual_output_is_recognized() {
+    assert!(output::is_virtual("Chat (2- HyperX Virtual Audio Device)"));
+    assert!(output::is_virtual("Chat (12- HyperX Virtual Audio Device)"));
+    assert!(!output::is_virtual("Chat (USB- HyperX Virtual Audio Device)"));
+}
+
+#[test]
+fn shutdown_rechecks_engine_before_restoring() {
+    for remaining in [2, usize::MAX] {
+        let (_dir, fake, path) = fixture();
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let mut worker = Worker::new(fake.clone(), shutdown.clone(), Instant::now);
+        worker.set(bass(2.0));
+        fake.lock().unwrap().busy_checks = Cell::new(remaining);
+        shutdown.store(true, Ordering::Release);
+        let start = Instant::now();
+        worker.run(&mpsc::channel().1);
+        assert!(start.elapsed() >= Duration::from_millis(100));
+        assert!(start.elapsed() < Duration::from_secs(1));
+        if remaining == 2 {
+            assert_restored(&fake, &path, &[(0, ORIGINAL[0]), (1, ORIGINAL[1]), (2, ORIGINAL[2])]);
+        } else {
+            assert!(path.is_file());
+        }
+    }
+}
+
+#[test]
+fn shutdown_during_a_failed_update_has_one_restore_retry_window() {
+    let (_dir, fake, path) = fixture();
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let mut worker = Worker::new(fake.clone(), shutdown.clone(), Instant::now);
+    worker.set(bass(2.0));
+    {
+        let mut fake = fake.lock().unwrap();
+        fake.busy_checks.set(usize::MAX);
+        fake.shutdown_after = Some((Request::Bass(3.0), shutdown));
+        fake.broken = true;
+    }
+    worker.set(bass(3.0));
+    worker.run(&mpsc::channel().1);
+    let checks = usize::MAX - fake.lock().unwrap().busy_checks.get();
+    assert!(checks <= 11, "shutdown checked engine ownership {checks} times");
+    assert!(path.is_file());
 }
 
 #[test]
