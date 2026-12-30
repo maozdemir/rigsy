@@ -37,7 +37,6 @@ pub fn show(ui: &mut Ui, c: &mut DeviceConfig, d: &Device, st: &Status) {
                 let mut on = new.sidetone.or(st.sidetone).unwrap_or(false);
                 if toggle(ui, &mut on, "Hear your own voice").changed() {
                     new.sidetone = Some(on);
-                    d.set_headset(Setting::Sidetone(on));
                 }
             });
         }
@@ -64,7 +63,6 @@ pub fn show(ui: &mut Ui, c: &mut DeviceConfig, d: &Device, st: &Status) {
                 let mut on = new.voice_prompts.or(st.voice_prompts).unwrap_or(true);
                 if toggle(ui, &mut on, "Speak power and battery messages").changed() {
                     new.voice_prompts = Some(on);
-                    d.set_headset(Setting::VoicePrompts(on));
                 }
             });
         }
@@ -155,5 +153,41 @@ pub fn equaliser(ui: &mut Ui, c: &mut DeviceConfig) {
     prefs.equalizer = (!release).then_some(curve);
     if *prefs == HeadsetPrefs::default() {
         c.headset = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Event, Key, Modifiers, RawInput};
+    use rigsy_core::manager::{Manager, Source};
+    use std::{thread::sleep, time::Duration};
+
+    /// The profile sends the setting. Sending it here too makes the headset
+    /// announce it twice.
+    #[test]
+    fn a_toggle_changes_the_profile_without_also_sending_it() {
+        let manager = Manager::start(Source::Demo);
+        manager.settle();
+        let devices = manager.devices();
+        let d = devices.iter().find(|d| abilities(d.model.protocol).sidetone).unwrap();
+        let before = d.status().sidetone;
+        // Leave out the mute buttons, so the first control is the sidetone switch.
+        let st = Status { mic_muted: None, ..d.status() };
+        let mut config = DeviceConfig::default();
+        let ctx = egui::Context::default();
+        for key in [None, Some(Key::Tab), Some(Key::Space), None] {
+            let events = key.into_iter().flat_map(|key| {
+                [true, false].map(|pressed| Event::Key {
+                    key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE,
+                })
+            });
+            let input = RawInput { events: events.collect(), focused: true, ..Default::default() };
+            ctx.run_ui(input, |ui| show(ui, &mut config, d, &st)).drop_without_applying_deltas();
+        }
+        let wanted = Some(!before.unwrap_or(false));
+        assert_eq!(config.headset.unwrap().sidetone, wanted);
+        sleep(Duration::from_millis(300));
+        assert_eq!(d.status().sidetone, before);
     }
 }
