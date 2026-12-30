@@ -1,6 +1,6 @@
 mod checks;
 
-use crate::{theme::soft, widgets::toggle};
+use crate::ui::parts::*;
 use checks::{Checks, Request};
 use eframe::egui::{self, Ui};
 #[cfg(windows)]
@@ -156,76 +156,69 @@ impl Updates {
         }
     }
 
-    pub fn settings(&mut self, ui: &mut Ui, enabled: &mut bool) {
-        ui.horizontal_wrapped(|ui| {
-            if toggle(ui, enabled, "Check for updates").changed() {
-                let _ = self.checks.request.send(Request::Enable(*enabled));
-            }
-            if ui
-                .add_enabled(!self.checking && self.transfer.is_none(), egui::Button::new("Check now"))
-                .clicked()
-            {
-                self.start_check();
-            }
-            ui.label(soft(format!("Running Rigsy {RUNNING}")));
-            if let Some(status) = self.check_status() {
-                ui.label(soft(status));
-            }
-            if let Some(release) = &self.release {
-                ui.hyperlink_to("What's new", release.page());
-            }
-        });
-        ui.label(soft("Checks GitHub for a new version once a day"));
+    pub fn settings(&mut self, ui: &mut Ui, enabled: &mut bool, edits: &mut RowEdit) {
+        let next = edits.setting(ui, Row {
+            description: Some("Checks GitHub for a new version once a day."),
+            ..Row::new("Check for updates")
+        }, *enabled, |ui, value| switch_value(ui, "Check for updates", value), on_off);
+        if next != *enabled {
+            *enabled = next;
+            let _ = self.checks.request.send(Request::Enable(next));
+        }
+        let title = format!("Running Rigsy {RUNNING}");
+        let reason = if self.checking {
+            Some("Checking for updates")
+        } else {
+            self.transfer.as_ref().map(|_| "An update is downloading")
+        };
+        let check = setting_row(ui, Row {
+            description: self.check_status(),
+            disabled_reason: reason,
+            ..Row::new(&title)
+        }, |ui| button(ui, "Check now").clicked());
+        if check {
+            self.start_check();
+        }
+        if let Some(release) = &self.release {
+            ui.hyperlink_to("What's new", release.page());
+        }
+        if let Some(note) = self.transfer_note.as_ref().filter(|_| self.hidden) {
+            info_note(ui, Severity::Info, note);
+        }
     }
 
     pub fn banner(&mut self, ui: &mut Ui) {
         if let Some(task) = &self.transfer {
-            ui.ctx().request_repaint_after(Duration::from_millis(33));
-            ui.horizontal(|ui| {
-                let cancelled = task.cancelled.load(Ordering::Relaxed);
-                let fraction = task.bytes.load(Ordering::Relaxed) as f32 / task.size as f32;
-                let text = if cancelled {
-                    "Cancelling…"
-                } else if fraction >= 1.0 {
-                    "Checking the downloaded file…"
-                } else {
-                    "Downloading update…"
-                };
-                ui.add(egui::ProgressBar::new(fraction).desired_width(230.0).text(text));
-                if ui.add_enabled(!cancelled, egui::Button::new("Cancel")).clicked() {
-                    task.cancelled.store(true, Ordering::Relaxed);
-                }
-            });
+            transfer_banner(ui, task);
             return;
         }
         let Some(release) = self.release.as_ref().filter(|_| !self.hidden) else {
-            if self.release.is_none() {
-                if let Some(note) = &self.transfer_note {
-                    ui.label(soft(note));
-                }
+            if let Some(note) = self.transfer_note.as_ref().filter(|_| self.release.is_none()) {
+                info_note(ui, Severity::Info, note);
             }
             return;
         };
+        let title = format!("Rigsy {} is available", release.version);
         let asset = release.asset.clone();
         let mut download = false;
-        ui.horizontal_wrapped(|ui| {
-            ui.label(soft(format!("Rigsy {} is available", release.version)));
-            if cfg!(windows) {
-                if asset.is_some() {
+        let release_page = release.page();
+        full_row(ui, &title, |ui| {
+            ui.strong(&title);
+            if cfg!(windows) && asset.is_none() {
+                ui.label("Can't be installed from here.");
+            }
+            ui.horizontal_wrapped(|ui| {
+                if cfg!(windows) && asset.is_some() {
                     let label = if self.retry { "Retry" } else { "Update" };
-                    download = ui.add_enabled(!self.checking, egui::Button::new(label)).clicked();
-                } else {
-                    ui.label(soft("Can't be installed from here."));
+                    download = ui.add_enabled_ui(!self.checking, |ui| main_button(ui, label)).inner.clicked();
                 }
-            }
-            if ui.button("What's new").clicked() {
-                ui.ctx().open_url(egui::OpenUrl::new_tab(release.page()));
-            }
-            if ui.small_button("Hide").clicked() {
-                self.hidden = true;
-            }
+                ui.hyperlink_to("What's new", release_page);
+                if button(ui, "Hide").clicked() {
+                    self.hidden = true;
+                }
+            });
             if let Some(note) = &self.transfer_note {
-                ui.label(soft(note));
+                ui.label(note);
             }
         });
         if let Some(asset) = asset.filter(|_| download) {
@@ -272,6 +265,27 @@ impl Updates {
             self.retry = true;
         }
     }
+}
+
+fn transfer_banner(ui: &mut Ui, task: &Transfer) {
+    ui.ctx().request_repaint_after(Duration::from_millis(33));
+    let cancelled = task.cancelled.load(Ordering::Relaxed);
+    let fraction = task.bytes.load(Ordering::Relaxed) as f32 / task.size as f32;
+    let status = if cancelled {
+        "Cancelling"
+    } else if fraction >= 1.0 {
+        "Checking the downloaded file"
+    } else {
+        "Downloading update"
+    };
+    full_row(ui, status, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.add(egui::ProgressBar::new(fraction).desired_width(230.0).text(status));
+            if ui.add_enabled_ui(!cancelled, |ui| button(ui, "Cancel")).inner.clicked() {
+                task.cancelled.store(true, Ordering::Relaxed);
+            }
+        });
+    });
 }
 
 fn receive<T>(receiver: &Receiver<io::Result<T>>) -> Option<io::Result<T>> {

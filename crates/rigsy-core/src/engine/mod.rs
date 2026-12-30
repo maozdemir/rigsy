@@ -55,7 +55,9 @@ impl fmt::Display for State {
         match self {
             Self::Unavailable(why) | Self::Failed(why) => f.write_str(why),
             Self::Off => f.write_str("Off"),
-            Self::Starting => f.write_str("Starting. This can take up to 30 seconds, and other sound may cut out."),
+            Self::Starting => f.write_str(
+                "Starting. This can take up to 30 seconds, and other sound may cut out.",
+            ),
             Self::Waiting => f.write_str("Connect the headset."),
             Self::Running { version } => write!(f, "Running ({version})"),
             Self::InUse => f.write_str("In use by another process."),
@@ -165,7 +167,7 @@ pub(super) enum Preference {
 
 fn sound_preferences(profile: &Profile) -> SoundPrefs {
     profile.devices.get(DEVICE).and_then(|d| d.sound.as_ref())
-        .map_or_else(SoundPrefs::neutral, SoundPrefs::effective)
+        .map_or_else(SoundPrefs::neutral, SoundPrefs::for_engine)
 }
 
 pub struct Engine {

@@ -1,74 +1,58 @@
-use eframe::egui::{self, Slider, Ui};
+use eframe::egui::Ui;
 use rigsy_core::{
     manager::{Device, Link, Status},
     profile::{DeviceConfig, LivePointer},
     protocol::hidpp::DpiValue,
 };
 
-use crate::{theme::*, widgets::row};
+use crate::ui::parts::{
+    button,
+    device_controls::{edit_on_release, name_control, notice, setting},
+    drop_down, section_heading, setting_row, slider_rail, Row, Severity, SliderRail,
+};
 
 pub fn show(ui: &mut Ui, config: &mut DeviceConfig, d: &Device, status: &Status, profile: &str) {
+    section_heading(ui, "Sensitivity");
     let live = &status.live_pointer;
-    if live.onboard == Some(true) {
-        ui.label(soft("The mouse is using its own memory. You can change its DPI here, but not its polling rate."));
-    }
-    for (i, notice) in [live.dpi_notice, live.rate_notice].into_iter().enumerate() {
-        if let Some(notice) = notice.filter(|_| i == 0 || live.dpi_notice != live.rate_notice) {
-            ui.colored_label(WARN, notice);
+    for (i, notice_text) in [live.dpi_notice, live.rate_notice].into_iter().enumerate() {
+        if let Some(text) = notice_text.filter(|_| i == 0 || live.dpi_notice != live.rate_notice) {
+            notice(ui, Severity::Warning, text);
         }
     }
-    if status.link != Link::Ready {
-        ui.label(soft("Wake the mouse to change its settings."));
-        return;
+    let asleep = (status.link != Link::Ready).then_some("Wake the mouse to change its settings.");
+    if let Some(text) = asleep {
+        notice(ui, Severity::Info, text);
     }
-
     let mut desired = config.live_pointer.unwrap_or_default();
     let mut retry = LivePointer::default();
-    if let Some(choices) = &live.choices {
-        let mut values = Vec::new();
-        for choice in &choices.values {
-            match *choice {
-                DpiValue::Single(dpi) => values.push(dpi),
-                DpiValue::Range { min, max, step } => {
-                    values.extend((min..=max).step_by(usize::from(step)))
-                }
-            }
+    if let Some(value) = update_dpi(ui, (&d.id, profile), live, asleep) {
+        if desired.dpi == Some(value) {
+            retry.dpi = Some(value);
         }
-        values.sort_unstable();
-        values.dedup();
-        if let Some(dpi) = live.dpi {
-            if let Some(value) = dpi_slider(ui, (&d.id, profile), &values, dpi) {
-                if desired.dpi == Some(value) {
-                    retry.dpi = Some(value);
-                }
-                desired.dpi = Some(value);
-            }
-        }
+        desired.dpi = Some(value);
     }
-    row(ui, "Polling rate", |ui| {
-        // Tested on a G502 X: the mouse keeps its own rate in this mode.
-        if live.onboard == Some(true) {
-            let rate = live.interval_ms.map_or_else(|| "Unavailable".into(), rate_label);
-            ui.label(format!("{rate}, set by the mouse"));
-            return;
+    if let Some(rate) = polling(
+        ui,
+        live.interval_ms,
+        desired.interval_ms,
+        live.intervals(),
+        live.onboard == Some(true),
+        asleep,
+    ) {
+        if desired.interval_ms == Some(rate) {
+            retry.interval_ms = Some(rate);
         }
-        let mut rate = live.interval_ms;
-        egui::ComboBox::from_id_salt("live rate")
-            .selected_text(rate.map_or_else(|| "Unavailable".into(), rate_label))
-            .show_ui(ui, |ui| {
-                for ms in live.intervals() {
-                    ui.selectable_value(&mut rate, Some(ms), rate_label(ms));
-                }
-            });
-        if rate != live.interval_ms {
-            if desired.interval_ms == rate {
-                retry.interval_ms = rate;
-            }
-            desired.interval_ms = rate;
-        }
-    });
-
-    if config.live_pointer.is_some() && ui.button("Leave to mouse").clicked() {
+        desired.interval_ms = Some(rate);
+    }
+    let leave = asleep.is_none()
+        && config.live_pointer.is_some()
+        && setting(
+            ui,
+            "Mouse control",
+            "Stop setting DPI and polling rate in this profile.",
+            |ui| button(ui, "Leave to mouse").clicked(),
+        );
+    if leave {
         config.live_pointer = None;
     } else if desired != config.live_pointer.unwrap_or_default() {
         config.live_pointer = Some(desired);
@@ -77,36 +61,137 @@ pub fn show(ui: &mut Ui, config: &mut DeviceConfig, d: &Device, status: &Status,
     }
 }
 
-fn dpi_slider(ui: &mut Ui, key: (&str, &str), values: &[u16], dpi: u16) -> Option<u16> {
-    let closest = values
+fn update_dpi(
+    ui: &mut Ui,
+    id: (&str, &str),
+    live: &rigsy_core::manager::LivePointerStatus,
+    asleep: Option<&str>,
+) -> Option<u16> {
+    let values = dpi_values(
+        live.choices
+            .iter()
+            .flat_map(|choices| choices.values.iter().copied()),
+    );
+    let dpi = live.dpi?;
+    let unavailable = values
+        .is_empty()
+        .then_some("This mouse did not report its supported DPI values.");
+    let row = Row {
+        disabled_reason: asleep.or(unavailable),
+        ..Row::new("DPI")
+    };
+    setting_row(ui, row, |ui| {
+        ui.push_id(id, |ui| dpi_slider(ui, &values, dpi)).inner
+    })
+}
+
+fn dpi_values(choices: impl IntoIterator<Item = DpiValue>) -> Vec<u16> {
+    let mut values = Vec::new();
+    for choice in choices {
+        match choice {
+            DpiValue::Single(dpi) => values.push(dpi),
+            DpiValue::Range { min, max, step } => {
+                values.extend((min..=max).step_by(usize::from(step.max(1))))
+            }
+        }
+    }
+    values.sort_unstable();
+    values.dedup();
+    values
+}
+
+fn polling(
+    ui: &mut Ui,
+    current: Option<u8>,
+    configured: Option<u8>,
+    intervals: impl Iterator<Item = u8>,
+    onboard: bool,
+    asleep: Option<&str>,
+) -> Option<u8> {
+    let intervals: Vec<_> = intervals.collect();
+    let mut rate = current;
+    let description = if onboard {
+        "Set by the mouse."
+    } else if configured.is_some() && current == configured {
+        "Set by this profile."
+    } else {
+        "Reported by the mouse. Change it for this profile."
+    };
+    let why = if onboard {
+        Some("The mouse is using its own memory.")
+    } else {
+        asleep.or(intervals
+            .is_empty()
+            .then_some("No polling rates are available."))
+    };
+    setting_row(
+        ui,
+        Row {
+            description: Some(description),
+            disabled_reason: why,
+            ..Row::new("Polling rate")
+        },
+        |ui| {
+            if why.is_some() {
+                ui.label(current.map_or_else(|| "Unavailable".into(), rate_label));
+            } else {
+                let labels: Vec<_> = intervals.iter().copied().map(rate_label).collect();
+                let choices = rate_choices(&intervals, &labels, current.is_none());
+                drop_down(ui, "Polling rate", &mut rate, &choices);
+            }
+        },
+    );
+    rate.filter(|&rate| Some(rate) != current)
+}
+
+fn rate_choices<'a>(
+    intervals: &[u8],
+    labels: &'a [String],
+    unavailable: bool,
+) -> Vec<(Option<u8>, &'a str)> {
+    let mut choices: Vec<_> = intervals
+        .iter()
+        .zip(labels)
+        .map(|(&ms, label)| (Some(ms), label.as_str()))
+        .collect();
+    if unavailable {
+        choices.insert(0, (None, "Unavailable"));
+    }
+    choices
+}
+
+fn dpi_slider(ui: &mut Ui, values: &[u16], dpi: u16) -> Option<u16> {
+    let Some((closest, _)) = values
         .iter()
         .enumerate()
-        .min_by_key(|(_, v)| v.abs_diff(dpi))?
-        .0;
-    let drag_id = ui.make_persistent_id(("live dpi", key));
-    let draft = ui.data(|data| data.get_temp::<usize>(drag_id));
-    let mut index = draft.unwrap_or(closest).min(values.len() - 1);
-    let response = row(ui, "DPI", |ui| {
-        ui.spacing_mut().slider_width = 270.0;
-        let response = ui.add(Slider::new(&mut index, 0..=values.len() - 1).show_value(false));
-        ui.label(
-            if response.dragged() || response.drag_stopped() || response.changed() {
-                values[index].to_string()
-            } else {
-                dpi.to_string()
-            },
-        );
-        response
-    });
-    if response.dragged() {
-        ui.data_mut(|data| data.insert_temp(drag_id, index));
+        .min_by_key(|(_, value)| value.abs_diff(dpi))
+    else {
+        ui.label(dpi.to_string());
         return None;
-    }
-    ui.data_mut(|data| data.remove::<usize>(drag_id));
-    let released = response.drag_stopped()
-        && draft.is_some()
-        && ui.input(|input| input.pointer.button_released(egui::PointerButton::Primary));
-    ((released || response.changed()) && values[index] != dpi).then_some(values[index])
+    };
+    edit_on_release(ui, "Live DPI", closest, |ui, index| {
+        let width = (ui.available_width() - 65.0).clamp(32.0, 180.0);
+        let response = slider_rail(
+            ui,
+            SliderRail::Horizontal(width),
+            index,
+            0..=values.len() - 1,
+            1.0,
+        );
+        let held = response.is_pointer_button_down_on();
+        let value = if held || response.changed() {
+            values[*index]
+        } else {
+            dpi
+        };
+        name_control(ui, &response, "DPI");
+        ui.ctx()
+            .accesskit_node_builder(response.id, |node| node.set_value(value.to_string()));
+        ui.label(value.to_string());
+        (response.changed(), held)
+    })
+    .map(|index| values[index])
+    .filter(|&value| value != dpi)
 }
 
 fn rate_label(ms: u8) -> String {

@@ -2,50 +2,29 @@ use super::*;
 
 impl App {
     pub(super) fn new(
-        demo: bool, dir: PathBuf, install_on_exit: Arc<Mutex<Option<Verified>>>, ctx: &egui::Context,
+        demo: bool,
+        dir: PathBuf,
+        install_on_exit: Arc<Mutex<Option<Verified>>>,
+        ctx: &egui::Context,
         #[cfg(windows)] mut desktop: Option<windows::Desktop>,
     ) -> Self {
         let store = Store::open(dir);
-        let (mut settings, settings_problem) = match store.load_settings() {
-            Ok(settings) => (settings, None),
-            Err(e) => (Settings::default(), Some(format!("Can't read settings. {e}"))),
-        };
-        let (mut list, bad) = store.load_all();
-        let mut problems: Vec<_> = bad.iter().map(ToString::to_string).collect();
+        let mut startup = load_profiles(&store, demo);
         #[cfg(windows)]
-        if let Some(desktop) = &mut desktop {
-            if settings_problem.is_some() {
-                desktop.show();
-            } else {
-                let before = settings.clone();
-                if let Err(e) = desktop.load_startup(&mut settings) {
-                    problems.push(format!("Could not set up launch at startup. {e}"));
-                } else if settings != before {
-                    if let Err(e) = store.save_settings(&settings) {
-                        problems.push(format!("Settings not saved. {e}"));
-                    }
-                }
-            }
-        }
-        if list.is_empty() {
-            let mut p = Profile::new("Default");
-            if demo {
-                seed_demo(&mut p);
-            }
-            for n in 2.. {
-                match store.create(&p) {
-                    Ok(()) => break,
-                    Err(StoreError::Exists(_)) => p.name = format!("Default {n}"),
-                    Err(e) => {
-                        problems.push(format!("Can't save profiles. {e}"));
-                        break;
-                    }
-                }
-            }
-            list.push(p);
-        }
-        let current = list.iter().position(|p| p.name == settings.active).unwrap_or(0);
-        settings.active = list[current].name.clone();
+        load_startup(
+            &store, desktop.as_mut(), &mut startup.settings,
+            startup.settings_problem.is_some(), &mut startup.problems,
+        );
+        startup.select();
+        Self::with_profiles(demo, store, startup, install_on_exit, ctx, #[cfg(windows)] desktop)
+    }
+
+    fn with_profiles(
+        demo: bool, store: Store, startup: LoadedProfiles,
+        install_on_exit: Arc<Mutex<Option<Verified>>>, ctx: &egui::Context,
+        #[cfg(windows)] desktop: Option<windows::Desktop>,
+    ) -> Self {
+        let LoadedProfiles { settings, settings_problem, list, mut problems, current } = startup;
         let manager = Manager::start(if demo { Source::Demo } else { Source::Usb });
         #[cfg(windows)]
         let manager = {
@@ -59,7 +38,8 @@ impl App {
         let sound = rigsy_core::engine::Engine::start(demo);
         sound.apply(&list[current]);
         let pictures = pictures::Pictures::new(demo);
-        let profiles_ui = ProfilesUi::new(demo, settings.check_updates, ctx);
+        let updates = updates::Updates::new(demo, settings.check_updates, ctx);
+        settings_page::apply_theme(ctx, settings.theme);
         App {
             manager,
             sound,
@@ -76,12 +56,16 @@ impl App {
             changed_at: None,
             problem: None,
             notice: (!problems.is_empty()).then(|| (problems.join("\n"), true, Instant::now())),
-            view: View::Device,
+            view: View::Home,
+            open_page: None,
             device: None,
             tab: Tab::Lighting,
             light: LightUi::default(),
             macro_ui: MacroUi::default(),
-            profiles_ui,
+            profiles_ui: ProfilesUi::default(),
+            updates,
+            home_edits: Default::default(),
+            settings_edits: Default::default(),
             #[cfg(windows)]
             desktop,
             #[cfg(windows)]
@@ -99,7 +83,7 @@ impl App {
             return;
         }
         self.stopping = true;
-        self.profiles_ui.updates = None;
+        self.updates = None;
         self.commit();
         // An app's settings never stay behind on the devices.
         self.sound.restore(&self.saved, Duration::from_millis(750));
@@ -144,7 +128,12 @@ impl App {
 
     pub(super) fn step_history(&mut self, back: bool) {
         self.commit();
-        let (from, to) = if back { (&mut self.undo, &mut self.redo) } else { (&mut self.redo, &mut self.undo) };
+        self.home_edits = Default::default();
+        let (from, to) = if back {
+            (&mut self.undo, &mut self.redo)
+        } else {
+            (&mut self.redo, &mut self.undo)
+        };
         let Some(p) = from.pop() else { return };
         to.push(std::mem::replace(&mut self.saved, p.clone()));
         self.list[self.current] = p;
@@ -156,6 +145,7 @@ impl App {
 
     pub(super) fn switch(&mut self, to: usize) {
         self.commit();
+        self.home_edits = Default::default();
         if self.problem.take().is_some() {
             // Whatever was unsafe never reached disk, so go back to what did.
             self.list[self.current] = self.saved.clone();
@@ -210,7 +200,9 @@ impl App {
             Action::Say(text, bad) => self.say(text, bad),
             Action::FileDialog(dialog) => {
                 #[cfg(windows)]
-                { self.profile_file = Some(dialog); }
+                {
+                    self.profile_file = Some(dialog);
+                }
                 #[cfg(not(windows))]
                 if let Some(path) = dialog.choose() {
                     self.handle(dialog.finish(&path, &self.list));
@@ -226,45 +218,121 @@ impl App {
                     Err(e) => self.say(e.to_string(), true),
                 }
             }
-            Action::Rename(i, to) => {
-                self.commit();
-                let old = self.list[i].name.clone();
-                match self.store.rename(&mut self.list[i], &to) {
-                    Ok(()) => {
-                        let new = self.list[i].name.clone();
-                        if i == self.current {
-                            // Undoing past a rename would bring the old file back.
-                            self.saved = self.list[i].clone();
-                            self.undo.clear();
-                            self.redo.clear();
-                        }
-                        if self.chosen == old {
-                            self.chosen = new.clone();
-                            self.settings.active = new;
-                            self.keep_settings();
-                        }
-                    }
-                    Err(e) => self.say(e.to_string(), true),
+            Action::Rename(i, to) => self.rename_profile(i, to),
+            Action::Delete(i) => self.delete_profile(i),
+        }
+    }
+
+    fn rename_profile(&mut self, i: usize, to: String) {
+        self.commit();
+        let old = self.list[i].name.clone();
+        match self.store.rename(&mut self.list[i], &to) {
+            Ok(()) => {
+                let new = self.list[i].name.clone();
+                if i == self.current {
+                    // Undoing past a rename would bring the old file back.
+                    self.saved = self.list[i].clone();
+                    self.undo.clear();
+                    self.redo.clear();
+                }
+                if self.chosen == old {
+                    self.chosen = new.clone();
+                    self.settings.active = new;
+                    self.keep_settings();
                 }
             }
-            Action::Delete(i) => {
-                self.commit();
-                match self.store.delete(&self.list[i].name) {
-                    Ok(()) => {
-                        let gone = self.list.remove(i);
-                        if i < self.current {
-                            self.current -= 1;
-                        } else if i == self.current {
-                            let next = i.min(self.list.len() - 1);
-                            self.current = next;
-                            self.saved = self.list[next].clone();
-                            self.choose(next);
-                        }
-                        if self.chosen == gone.name {
-                            self.choose(self.current);
-                        }
-                    }
-                    Err(e) => self.say(e.to_string(), true),
+            Err(e) => self.say(e.to_string(), true),
+        }
+    }
+
+    fn delete_profile(&mut self, i: usize) {
+        self.commit();
+        match self.store.delete(&self.list[i].name) {
+            Ok(()) => {
+                let gone = self.list.remove(i);
+                if i < self.current {
+                    self.current -= 1;
+                } else if i == self.current {
+                    let next = i.min(self.list.len() - 1);
+                    self.current = next;
+                    self.saved = self.list[next].clone();
+                    self.choose(next);
+                }
+                if self.chosen == gone.name {
+                    self.choose(self.current);
+                }
+            }
+            Err(e) => self.say(e.to_string(), true),
+        }
+    }
+}
+
+struct LoadedProfiles {
+    settings: Settings,
+    settings_problem: Option<String>,
+    list: Vec<Profile>,
+    problems: Vec<String>,
+    current: usize,
+}
+
+impl LoadedProfiles {
+    fn select(&mut self) {
+        self.current = self.list.iter().position(|p| p.name == self.settings.active).unwrap_or(0);
+        self.settings.active = self.list[self.current].name.clone();
+    }
+}
+
+fn load_profiles(store: &Store, demo: bool) -> LoadedProfiles {
+    let (settings, settings_problem) = match store.load_settings() {
+        Ok(settings) => (settings, None),
+        Err(e) => (
+            Settings::default(),
+            Some(format!("Can't read settings. {e}")),
+        ),
+    };
+    let (mut list, bad) = store.load_all();
+    let mut problems: Vec<_> = bad
+        .iter()
+        .map(|e| format!("{e}"))
+        .collect();
+    if list.is_empty() {
+        let mut p = Profile::new("Default");
+        if demo {
+            seed_demo(&mut p);
+        }
+        for n in 2.. {
+            match store.create(&p) {
+                Ok(()) => break,
+                Err(StoreError::Exists(_)) => p.name = format!("Default {n}"),
+                Err(e) => {
+                    problems.push(format!("Can't save profiles. {e}"));
+                    break;
+                }
+            }
+        }
+        list.push(p);
+    }
+    LoadedProfiles { settings, settings_problem, list, problems, current: 0 }
+}
+
+#[cfg(windows)]
+fn load_startup(
+    store: &Store,
+    desktop: Option<&mut windows::Desktop>,
+    settings: &mut Settings,
+    unreadable: bool,
+    problems: &mut Vec<String>,
+) {
+    if let Some(desktop) = desktop {
+        if unreadable {
+            desktop.show();
+        } else {
+            let before = settings.clone();
+            if let Err(e) = desktop.load_startup(settings) {
+                problems.push(format!("Could not set up launch at startup. {e}"));
+            } else if *settings != before {
+                if let Err(e) = store.save_settings(settings) {
+                    problems.push(format!("Settings not saved. {e}"));
                 }
             }
         }

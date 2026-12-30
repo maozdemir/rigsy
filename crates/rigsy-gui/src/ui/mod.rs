@@ -1,12 +1,11 @@
-// Shared components are used by the gallery until the page branches adopt them.
-#![allow(dead_code)]
-
 use eframe::egui;
 use egui::{vec2, Context, Stroke, Theme};
 use palette::Palette;
 
 pub mod gallery;
 pub mod icons;
+#[cfg(test)]
+mod page_tests;
 pub mod palette;
 pub mod parts;
 #[cfg(test)]

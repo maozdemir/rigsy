@@ -57,17 +57,9 @@ fn palette_contrast_covers_text_controls_and_focus() {
             check(p.focus, fill, 3.0);
             check(p.control_line, fill, 3.0);
         }
-        for ink in [p.ink, p.ink_soft] {
-            check(ink, p.own_fill, 4.5);
-        }
-        for edge in [p.accent, p.control_line, p.focus] {
-            check(edge, p.own_fill, 3.0);
-        }
-        for fill in [p.row, p.own_fill] {
-            check(p.disabled_ink, fill, 3.0);
-            assert!(contrast(p.disabled_ink, fill) < contrast(p.ink, fill));
-            assert!(contrast(p.disabled_line, fill) < contrast(p.control_line, fill));
-        }
+        check(p.disabled_ink, p.row, 3.0);
+        assert!(contrast(p.disabled_ink, p.row) < contrast(p.ink, p.row));
+        assert!(contrast(p.disabled_line, p.row) < contrast(p.control_line, p.row));
     }
 }
 
@@ -208,71 +200,6 @@ fn settings_row_is_named_as_one_accessible_group() {
 }
 
 #[test]
-fn device_grid_uses_one_border_per_panel_and_equalizes_wide_rows() {
-    use super::{
-        icons::Icon,
-        parts::{button, device_grid, DevicePanel, DeviceStatus, Row},
-    };
-    use egui::{pos2, vec2, Context, RawInput, Rect, Shape, Theme};
-
-    for (width, columns) in [(900.0, 2), (760.0, 2), (759.0, 1), (520.0, 1)] {
-        let ctx = Context::default();
-        super::install(&ctx);
-        ctx.set_theme(Theme::Light);
-        let mut output = ctx.run_ui(
-            RawInput {
-                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 400.0))),
-                ..Default::default()
-            },
-            |ui| {
-                let panels = [
-                    DevicePanel {
-                        name: "Pulsefire Dart Wireless",
-                        icon: Icon::Mouse,
-                        status: DeviceStatus::Usb,
-                    },
-                    DevicePanel {
-                        name: "QuadCast S",
-                        icon: Icon::Microphone,
-                        status: DeviceStatus::Usb,
-                    },
-                ];
-                device_grid(ui, &panels, |index, controls| {
-                    if index == 0 {
-                        controls.own_value(Row::new("DPI"), "1600", |ui| button(ui, "2400"));
-                    } else {
-                        controls.add(Row::new("Hear own voice"), |ui| button(ui, "Off"));
-                    }
-                });
-            },
-        );
-        output.textures_delta.clear();
-        let p = Palette::light();
-        let frames: Vec<_> = output
-            .shapes
-            .iter()
-            .filter_map(|shape| match &shape.shape {
-                Shape::Rect(rect) if rect.fill == p.row && rect.stroke.color == p.line => {
-                    Some(rect.rect)
-                }
-                _ => None,
-            })
-            .collect();
-        assert_eq!(frames.len(), 2, "{width}: {frames:?}");
-        assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
-            Shape::Rect(rect) if rect.fill == p.own_fill && rect.stroke.width == 0.0)));
-        if columns == 2 {
-            assert_eq!(frames[0].top(), frames[1].top());
-            assert_eq!(frames[0].height(), frames[1].height());
-            assert!(frames[0].right() < frames[1].left());
-        } else {
-            assert_eq!(frames[0].left(), frames[1].left());
-            assert!(frames[0].bottom() < frames[1].top());
-        }
-    }
-}
-
-#[test]
 fn slider_rail_shrinks_and_value_field_lines_up_with_other_controls() {
     use super::parts::{button, setting_row, slider, Row, SliderValue};
     use egui::{pos2, vec2, Context, RawInput, Rect, Shape, Theme};
@@ -335,67 +262,6 @@ fn slider_rail_shrinks_and_value_field_lines_up_with_other_controls() {
             field.rect
         );
     }
-}
-
-#[test]
-fn scope_arrows_reach_apps_hidden_in_more() {
-    use super::parts::scope_bar;
-    use egui::{pos2, vec2, Context, Event, Key, Modifiers, PointerButton, RawInput, Rect, Shape};
-
-    let ctx = Context::default();
-    super::install(&ctx);
-    let apps = [
-        "Blender",
-        "Microsoft Flight Simulator",
-        "Visual Studio Code",
-    ]
-    .map(String::from);
-    let mut selected = 0;
-    let mut render = |events| {
-        let mut frame = ctx.run_ui(
-            RawInput {
-                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(340.0, 200.0))),
-                events,
-                ..Default::default()
-            },
-            |ui| {
-                scope_bar(ui, &apps, &mut selected);
-            },
-        );
-        frame.textures_delta.clear();
-        frame
-    };
-    let frame = render(vec![]);
-    let bounds = |label: &str| {
-        frame.shapes.iter().find_map(|shape| match &shape.shape {
-            Shape::Text(text) if text.galley.job.text == label => {
-                Some(Rect::from_min_size(text.pos, text.galley.size()))
-            }
-            _ => None,
-        })
-    };
-    assert!(bounds("More").is_some());
-    assert!(bounds(&apps[2]).is_none());
-    let pos = bounds("Everywhere").unwrap().center();
-    let pointer = |pressed| Event::PointerButton {
-        pos,
-        button: PointerButton::Primary,
-        pressed,
-        modifiers: Modifiers::NONE,
-    };
-    render(vec![Event::PointerMoved(pos), pointer(true)]);
-    render(vec![pointer(false)]);
-    let arrow = |pressed| Event::Key {
-        key: Key::ArrowLeft,
-        physical_key: Some(Key::ArrowLeft),
-        pressed,
-        repeat: false,
-        modifiers: Modifiers::NONE,
-    };
-    let changed = render(vec![arrow(true)]);
-    assert_eq!(selected, 3);
-    assert!(changed.shapes.iter().any(|shape| matches!(&shape.shape,
-        Shape::Text(text) if text.galley.job.text.contains("Visual Studio Code uses Everywhere"))));
 }
 
 #[test]

@@ -65,3 +65,44 @@ fn resolving_a_partial_sound_section_keeps_it_sparse_on_disk() {
     assert_eq!(toml::from_str::<Profile>(&saved).unwrap(), p);
     assert!(!saved.contains("surround"));
 }
+
+#[test]
+fn stopping_and_starting_restores_every_sound_setting() {
+    let original = SoundPrefs {
+        surround: Some(false),
+        room: Some(rigsy_core::profile::Room::NearField),
+        distance: Some(0.4),
+        width: Some((0.3, 0.7)),
+        bass: Some(2.0),
+        eq: Some([1.0; 10]),
+        mic_cleanup: rigsy_core::profile::MicCleanup::ALL.last().copied(),
+        ..Default::default()
+    };
+    let mut sound = original.clone();
+    sound.set_running(false);
+    assert!(!sound.active());
+    assert_eq!(
+        sound.for_engine(),
+        SoundPrefs {
+            room: original.room,
+            distance: original.distance,
+            width: original.width,
+            ..SoundPrefs::neutral()
+        }
+    );
+    let saved = toml::to_string(&sound).unwrap();
+    let mut sound: SoundPrefs = toml::from_str(&saved).unwrap();
+    assert!(!sound.active());
+    assert_eq!(sound.effective().bass, original.bass);
+    sound.set_running(true);
+    assert_eq!(sound, original);
+    assert_eq!(sound.for_engine(), original.effective());
+}
+
+#[test]
+fn starting_with_no_processing_enables_surround() {
+    let mut sound = SoundPrefs::default();
+    sound.set_running(true);
+    assert!(sound.active());
+    assert_eq!(sound.surround, Some(true));
+}

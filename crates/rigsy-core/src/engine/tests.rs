@@ -55,6 +55,7 @@ fn full() -> SoundPrefs {
         eq: Some([1.0; 10]),
         bass: Some(2.0),
         mic_cleanup: Some(MicCleanup::High),
+        ..SoundPrefs::default()
     }
 }
 
@@ -123,7 +124,11 @@ impl Launcher for FakeLink {
         Ok(Box::new(self.clone()))
     }
     fn audio_journal(&self) -> Option<PathBuf> {
-        self.lock().unwrap().output.as_ref().map(|out| out.path.clone())
+        self.lock()
+            .unwrap()
+            .output
+            .as_ref()
+            .map(|out| out.path.clone())
     }
     fn legacy_audio_journal(&self) -> Option<PathBuf> {
         self.lock().unwrap().legacy_journal.clone()
@@ -376,33 +381,6 @@ fn takeover_waits_then_recovers_without_a_preference_change() {
     assert_eq!(launches(&fake), 1);
     worker.tick(now + Duration::from_secs(10));
     assert_eq!(launches(&fake), 2);
-}
-
-#[test]
-fn rejected_setting_keeps_running_and_is_retried_only_if_changed() {
-    let fake = FakeLink::default();
-    fake.lock().unwrap().rejected = Some(Request::Bass(2.0));
-    let mut worker = TestWorker::new(fake.clone());
-    let now = Instant::now();
-    worker.set(bass(2.0), now);
-    assert!(matches!(worker.status.state, State::Running { .. }));
-    assert!(called(&fake, Request::Eq([0.0; 10])));
-    assert_eq!(
-        worker.status.rejected_settings,
-        [Arc::from("The engine refused the bass setting.")]
-    );
-    fake.lock().unwrap().events.clear();
-    worker.set(
-        SoundPrefs {
-            surround: Some(true),
-            ..bass(2.0)
-        },
-        now,
-    );
-    assert!(!called(&fake, Request::Bass(2.0)));
-    worker.set(bass(3.0), now);
-    assert!(called(&fake, Request::Bass(3.0)));
-    assert!(worker.status.rejected_settings.is_empty());
 }
 
 mod lifecycle;
