@@ -5,6 +5,11 @@ use crate::{
     home::{battery_low, device_icon},
 };
 
+mod header;
+pub(crate) use header::{header_controls, HEADER_ACTIONS_WIDTH};
+
+pub(crate) const RAIL_WIDTH: f32 = 280.0;
+
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         if self.stopping || ctx.input(|i| i.viewport().close_requested()) {
@@ -59,7 +64,7 @@ impl eframe::App for App {
         let devices = self.manager.devices();
         self.open_asked_page(&devices);
         egui::Panel::left("rail")
-            .exact_size(280.0)
+            .exact_size(RAIL_WIDTH)
             .resizable(false)
             .show_separator_line(false)
             .frame(
@@ -99,7 +104,9 @@ impl eframe::App for App {
 
 impl App {
     fn open_asked_page(&mut self, devices: &[Arc<Device>]) {
-        let Some(asked) = self.open_page.take() else { return };
+        let Some(asked) = self.open_page.take() else {
+            return;
+        };
         let (page, section) = asked.split_once('/').unwrap_or((&asked, ""));
         match page {
             "profiles" => self.view = View::Profiles,
@@ -162,7 +169,9 @@ impl App {
 
     fn rail(&mut self, ui: &mut Ui, devices: &[Arc<Device>]) {
         let available = (ui.available_height() - 108.0).max(48.0);
-        egui::ScrollArea::vertical().max_height(available).auto_shrink([false, false])
+        egui::ScrollArea::vertical()
+            .max_height(available)
+            .auto_shrink([false, false])
             .show(ui, |ui| self.rail_devices(ui, devices));
         self.rail_link(ui, View::Profiles, "Profiles", Icon::Profiles);
         self.rail_link(ui, View::Settings, "Settings", Icon::Settings);
@@ -186,17 +195,33 @@ impl App {
             let active = self.view == View::Device && self.device.as_ref() == Some(&d.id);
             let st = d.status();
             let response = ui.push_id(&d.id, |ui| {
-                nav_entry(ui, active, d.name(), device_icon(d), &rail_state(&st), battery_low(&st))
+                nav_entry(
+                    ui,
+                    active,
+                    d.name(),
+                    device_icon(d),
+                    &rail_state(&st),
+                    battery_low(&st),
+                )
             });
             if response.inner.clicked() {
                 self.open(d);
             }
         }
         for d in self.manager.unrecognised() {
-            nav_status(ui, &d.name, Icon::Plug, &format!("Unsupported ({:04x}:{:04x})", d.vid, d.pid));
+            nav_status(
+                ui,
+                &d.name,
+                Icon::Plug,
+                &format!("Unsupported ({:04x}:{:04x})", d.vid, d.pid),
+            );
         }
         if let Some(problem) = self.manager.problem() {
-            info_note(ui, Severity::Error, &format!("USB access failed. {problem}"));
+            info_note(
+                ui,
+                Severity::Error,
+                &format!("USB access failed. {problem}"),
+            );
         }
     }
     fn page(&mut self, ui: &mut Ui, shown: Option<&Arc<Device>>, devices: &[Arc<Device>]) {
@@ -206,23 +231,17 @@ impl App {
             View::Profiles => "Profiles",
             View::Settings => "Settings",
         };
-        egui::ScrollArea::vertical()
-            .id_salt((self.view, &self.device))
-            .auto_shrink(false)
-            .show(ui, |ui| {
-                let (_, width) = page_width(ui.available_width());
-                let inset = (ui.available_width() - width) / 2.0;
-                let inner = ui.max_rect().shrink2(vec2(inset, 0.0));
-                let mut page = ui.new_child(egui::UiBuilder::new().max_rect(inner));
-                page.set_width(width);
-                page.add_space(12.0);
-                page_header(&mut page, title, |ui| self.header_actions(ui));
-                scope_slot(&mut page);
-                self.banners(&mut page);
-                self.page_body(&mut page, shown, devices);
-                page.add_space(16.0);
-                ui.advance_cursor_after_rect(page.min_rect());
+        let id = egui::IdSalt::new((self.view, &self.device));
+        page_scroll(ui, id, |page| {
+            page_header(page, title, HEADER_ACTIONS_WIDTH, |ui| {
+                self.header_actions(ui)
             });
+            if let Some(d) = shown {
+                self.device_status_line(page, d);
+            }
+            self.banners(page);
+            self.page_body(page, shown, devices);
+        });
     }
 
     fn page_body(&mut self, ui: &mut Ui, shown: Option<&Arc<Device>>, devices: &[Arc<Device>]) {
@@ -270,70 +289,29 @@ impl App {
         }
     }
 
-    fn header_actions(&mut self, ui: &mut Ui) {
-        ui.allocate_ui_with_layout(
-            // The picker and two icon buttons, so they end at the page edge.
-            vec2(226.0, 32.0),
-            egui::Layout::left_to_right(egui::Align::Center),
-            |ui| {
-                let choices: Vec<_> = self
-                    .list
-                    .iter()
-                    .enumerate()
-                    .map(|(index, p)| (index, p.name.as_str()))
-                    .collect();
-                let mut picked = self.current;
-                if drop_down(ui, "Profile", &mut picked, &choices).changed() {
-                    self.choose(picked);
-                }
-                let can_undo = !self.undo.is_empty() || self.changed_at.is_some();
-                if ui
-                    .add_enabled_ui(can_undo, |ui| icon_button(ui, Icon::Undo, "Undo"))
-                    .inner
-                    .clicked()
-                {
-                    self.step_history(true);
-                }
-                if ui
-                    .add_enabled_ui(!self.redo.is_empty(), |ui| {
-                        icon_button(ui, Icon::Redo, "Redo")
-                    })
-                    .inner
-                    .clicked()
-                {
-                    self.step_history(false);
-                }
-            },
-        );
-    }
-
     fn settings_changed(&mut self) {
         self.keep_settings();
         let restore = !self.settings.follow_apps && self.list[self.current].name != self.chosen;
-        if let Some(i) = self.list.iter().position(|p| restore && p.name == self.chosen) {
+        if let Some(i) = self
+            .list
+            .iter()
+            .position(|p| restore && p.name == self.chosen)
+        {
             self.switch(i);
         }
     }
 
     fn banners(&mut self, ui: &mut Ui) {
-        if let Some(problem) = &self.problem {
-            info_note(ui, Severity::Error, &format!("Not applied. {problem}"));
-        } else if let Some((message, bad, _)) = &self.notice {
-            let severity = if *bad {
-                Severity::Error
-            } else {
-                Severity::Info
-            };
-            if info_bar(ui, severity, message, None).dismissed {
-                self.notice = None;
+        if self.save_error().is_none() {
+            if let Some((message, bad, _)) = &self.notice {
+                if *bad {
+                    if info_bar(ui, Severity::Error, message, None).dismissed {
+                        self.notice = None;
+                    }
+                } else {
+                    ui.weak(message);
+                }
             }
-        } else {
-            let status = if self.changed_at.is_some() {
-                "Saving"
-            } else {
-                "All changes saved"
-            };
-            ui.label(egui::RichText::new(status).weak().small());
         }
         if let Some(problem) = &self.settings_problem {
             info_note(ui, Severity::Warning, problem);

@@ -14,7 +14,6 @@ use rigsy_core::{
 
 mod drawing;
 
-pub use drawing::glyph;
 use drawing::{headset, key, microphone, mouse, plain_mouse};
 
 use crate::ui::{palette::Palette, parts::device_controls::rgb};
@@ -47,7 +46,6 @@ impl Stage<'_> {
             .painter()
             .with_clip_rect(area.expand(12.0).intersect(ui.clip_rect()));
         let palette = Palette::of(ui);
-        painter.rect_filled(area.expand(8.0), 8, palette.drawing_panel);
         self.body(
             &painter,
             Rect::from_min_size(origin, size),

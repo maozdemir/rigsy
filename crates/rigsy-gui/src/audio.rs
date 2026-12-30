@@ -19,7 +19,14 @@ use crate::ui::parts::{
 pub use equaliser::equaliser;
 
 pub fn show(ui: &mut Ui, c: &mut DeviceConfig, d: &Device, st: &Status) {
-    section_heading(ui, "Audio");
+    section_heading(
+        ui,
+        if d.model.is_headset() {
+            "Audio"
+        } else {
+            "Microphone"
+        },
+    );
     if newer::show(ui, c, d, st) {
         return;
     }
@@ -51,8 +58,6 @@ pub fn show(ui: &mut Ui, c: &mut DeviceConfig, d: &Device, st: &Status) {
     }
     if can == Abilities::default() {
         ui.weak("This headset reports battery and microphone state. Its settings are read-only.");
-    } else {
-        ui.weak("The profile saves these settings. Microphone mute is changed on the headset.");
     }
 }
 
@@ -76,7 +81,7 @@ fn voice_and_surround(
         );
     }
     if let Some(on) = st.surround {
-        setting(ui, "Surround", "The current headset setting.", |ui| {
+        setting(ui, "Surround", "", |ui| {
             ui.label(if on { "On" } else { "Off" })
         });
     }
@@ -107,15 +112,9 @@ fn monitoring(
     }
     if can.sidetone_volume {
         let old = prefs.sidetone_volume.or(st.sidetone_volume).unwrap_or(0);
-        if let Some(level) = setting_row(
-            ui,
-            audio_row(
-                "Monitoring level",
-                "Set how loudly you hear your own voice.",
-                reason,
-            ),
-            |ui| number(ui, "Monitoring level", f32::from(old), 0.0..=16.0, 1.0, ""),
-        ) {
+        if let Some(level) = setting_row(ui, audio_row("Monitoring level", "", reason), |ui| {
+            number(ui, "Monitoring level", f32::from(old), 0.0..=16.0, 1.0, "")
+        }) {
             prefs.sidetone_volume = Some(level as u8);
         }
     }
@@ -131,40 +130,23 @@ fn mute(
 ) {
     if let Some(mut muted) = st.mic_muted {
         let state = if muted { "Muted" } else { "Live" };
-        let description = if writable {
-            "Change whether the microphone picks up sound."
-        } else {
-            read_only
-        };
         let disabled = reason.or((!writable).then_some(read_only));
-        setting_row(
-            ui,
-            audio_row(
-                "Microphone",
-                if writable {
-                    description
-                } else {
-                    "Current microphone mute state."
-                },
-                disabled,
-            ),
-            |ui| {
-                if writable {
-                    if drop_down(
-                        ui,
-                        "Microphone",
-                        &mut muted,
-                        &[(false, "Live"), (true, "Muted")],
-                    )
-                    .changed()
-                    {
-                        d.set_headset(Setting::MicMuted(muted));
-                    }
-                } else {
-                    ui.label(state);
+        setting_row(ui, audio_row("Microphone", "", disabled), |ui| {
+            if writable {
+                if drop_down(
+                    ui,
+                    "Microphone",
+                    &mut muted,
+                    &[(false, "Live"), (true, "Muted")],
+                )
+                .changed()
+                {
+                    d.set_headset(Setting::MicMuted(muted));
                 }
-            },
-        );
+            } else {
+                ui.label(state);
+            }
+        });
         if st.mic_attached == Some(false) {
             notice(ui, Severity::Warning, "The microphone is unplugged.");
         }
@@ -183,9 +165,7 @@ fn auto_off(
         .auto_off_seconds
         .filter(|_| value.is_none())
         .map(|s| format!("Current setting is {s} seconds."));
-    let description = unknown
-        .as_deref()
-        .unwrap_or("Turn off the headset after it has been idle.");
+    let description = unknown.as_deref().unwrap_or("");
     setting_row(ui, audio_row("Auto off", description, reason), |ui| {
         let options = [
             (Some(0), "Never"),
@@ -217,7 +197,7 @@ fn unavailable(st: &Status) -> Option<&str> {
 
 fn audio_row<'a>(title: &'a str, text: &'a str, reason: Option<&'a str>) -> Row<'a> {
     Row {
-        description: Some(text),
+        description: (!text.is_empty()).then_some(text),
         disabled_reason: reason,
         ..Row::new(title)
     }

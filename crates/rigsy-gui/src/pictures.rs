@@ -18,7 +18,7 @@ use rigsy_core::{
 
 use crate::{
     stage,
-    ui::parts::{device_controls::setting, drop_down, setting_row, switch, Row},
+    ui::parts::{device_controls::setting, drop_down},
 };
 
 pub struct Pictures {
@@ -79,14 +79,9 @@ impl Pictures {
                 .iter()
                 .map(|&colour| (Some(colour), colour.label())),
         );
-        setting(
-            ui,
-            "Picture colour",
-            "Choose the finish shown in the device picture.",
-            |ui| {
-                drop_down(ui, "Picture colour", &mut choice, &options);
-            },
-        );
+        setting(ui, "Picture colour", "", |ui| {
+            drop_down(ui, "Picture colour", &mut choice, &options);
+        });
         if choice != current {
             if let Some(colour) = choice {
                 settings.picture_colours.insert(d.id.clone(), colour);
@@ -180,20 +175,6 @@ impl Pictures {
             self.store(name, max_side, texture);
         }
     }
-}
-
-pub fn show_toggle(ui: &mut Ui, settings: &mut Settings, reason: Option<&str>) {
-    setting_row(
-        ui,
-        Row {
-            description: Some("Show pictures from the NGENUITY installation on this PC."),
-            disabled_reason: reason,
-            ..Row::new("Device pictures")
-        },
-        |ui| {
-            switch(ui, "Device pictures", &mut settings.device_pictures);
-        },
-    );
 }
 
 fn load_picture(assembly: &Path, name: &str, max_side: u32) -> Option<ColorImage> {

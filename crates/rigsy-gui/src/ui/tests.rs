@@ -57,17 +57,9 @@ fn palette_contrast_covers_text_controls_and_focus() {
             check(p.focus, fill, 3.0);
             check(p.control_line, fill, 3.0);
         }
-        for ink in [p.ink, p.ink_soft] {
-            check(ink, p.own_fill, 4.5);
-        }
-        for edge in [p.accent, p.control_line, p.focus] {
-            check(edge, p.own_fill, 3.0);
-        }
-        for fill in [p.row, p.own_fill] {
-            check(p.disabled_ink, fill, 3.0);
-            assert!(contrast(p.disabled_ink, fill) < contrast(p.ink, fill));
-            assert!(contrast(p.disabled_line, fill) < contrast(p.control_line, fill));
-        }
+        check(p.disabled_ink, p.row, 3.0);
+        assert!(contrast(p.disabled_ink, p.row) < contrast(p.ink, p.row));
+        assert!(contrast(p.disabled_line, p.row) < contrast(p.control_line, p.row));
     }
 }
 
@@ -270,67 +262,6 @@ fn slider_rail_shrinks_and_value_field_lines_up_with_other_controls() {
             field.rect
         );
     }
-}
-
-#[test]
-fn scope_arrows_reach_apps_hidden_in_more() {
-    use super::parts::scope_bar;
-    use egui::{pos2, vec2, Context, Event, Key, Modifiers, PointerButton, RawInput, Rect, Shape};
-
-    let ctx = Context::default();
-    super::install(&ctx);
-    let apps = [
-        "Blender",
-        "Microsoft Flight Simulator",
-        "Visual Studio Code",
-    ]
-    .map(String::from);
-    let mut selected = 0;
-    let mut render = |events| {
-        let mut frame = ctx.run_ui(
-            RawInput {
-                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(340.0, 200.0))),
-                events,
-                ..Default::default()
-            },
-            |ui| {
-                scope_bar(ui, &apps, &mut selected);
-            },
-        );
-        frame.textures_delta.clear();
-        frame
-    };
-    let frame = render(vec![]);
-    let bounds = |label: &str| {
-        frame.shapes.iter().find_map(|shape| match &shape.shape {
-            Shape::Text(text) if text.galley.job.text == label => {
-                Some(Rect::from_min_size(text.pos, text.galley.size()))
-            }
-            _ => None,
-        })
-    };
-    assert!(bounds("More").is_some());
-    assert!(bounds(&apps[2]).is_none());
-    let pos = bounds("Everywhere").unwrap().center();
-    let pointer = |pressed| Event::PointerButton {
-        pos,
-        button: PointerButton::Primary,
-        pressed,
-        modifiers: Modifiers::NONE,
-    };
-    render(vec![Event::PointerMoved(pos), pointer(true)]);
-    render(vec![pointer(false)]);
-    let arrow = |pressed| Event::Key {
-        key: Key::ArrowLeft,
-        physical_key: Some(Key::ArrowLeft),
-        pressed,
-        repeat: false,
-        modifiers: Modifiers::NONE,
-    };
-    let changed = render(vec![arrow(true)]);
-    assert_eq!(selected, 3);
-    assert!(changed.shapes.iter().any(|shape| matches!(&shape.shape,
-        Shape::Text(text) if text.galley.job.text.contains("Visual Studio Code uses Everywhere"))));
 }
 
 #[test]

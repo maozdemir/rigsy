@@ -20,16 +20,9 @@ pub struct Gallery {
     nav: NavMotion,
     dismissed: [bool; 3],
     message: String,
-    apps: Vec<String>,
-    app_values: Vec<Option<i32>>,
-    scope: usize,
-    scoped_slider: SliderValue,
-    panel_slider: SliderValue,
-    adding_app: bool,
-    new_app: String,
 }
 
-pub const PAGE_COUNT: usize = 4;
+pub const PAGE_COUNT: usize = 3;
 
 /// A device-free demo for photographing the shared controls:
 /// `--gallery [light|dark] [page]`.
@@ -88,35 +81,12 @@ impl Gallery {
             nav: NavMotion::default(),
             dismissed: [false; 3],
             message: String::new(),
-            apps: [
-                "Counter-Strike 2",
-                "Blender",
-                "DaVinci Resolve",
-                "Visual Studio Code",
-                "Affinity Photo",
-                "OBS Studio",
-                "Adobe Premiere Pro",
-                "Microsoft Flight Simulator",
-            ]
-            .map(String::from)
-            .into(),
-            app_values: vec![Some(2400), None, None, None, None, None, None, None],
-            scope: 1,
-            scoped_slider: SliderValue::default(),
-            panel_slider: SliderValue::default(),
-            adding_app: false,
-            new_app: String::new(),
         }
     }
 
     fn home(&mut self, ui: &mut Ui) {
-        page_header(ui, "Home", |ui| {
-            if main_button(ui, "New profile").clicked() {
-                self.message = "New profile selected".into();
-            }
-            if icon_button(ui, Icon::More, "More actions").clicked() {
-                self.message = "More actions selected".into();
-            }
+        page_header(ui, "Home", crate::window::HEADER_ACTIONS_WIDTH, |ui| {
+            crate::window::header_controls(ui, &[(0, "Default")], &mut 0, false, false);
         });
         section_heading(ui, "Devices");
         let panels = devices();
@@ -200,14 +170,10 @@ impl Gallery {
     }
 
     fn appearance(&mut self, ui: &mut Ui) {
-        page_header(ui, "Appearance", |_| {});
+        page_header(ui, "Appearance", 0.0, |_| {});
         section_heading(ui, "Theme and motion");
         setting_row(ui, Row::new("Theme"), |ui| {
-            let choices = [
-                (Theme::Follow, "Follow system"),
-                (Theme::Light, "Light"),
-                (Theme::Dark, "Dark"),
-            ];
+            let choices = crate::settings_page::THEMES;
             if drop_down(ui, "Theme", &mut self.appearance, &choices).changed() {
                 ui.ctx().set_theme(match self.appearance {
                     Theme::Follow => ThemePreference::System,
@@ -221,104 +187,12 @@ impl Gallery {
         });
     }
 
-    fn per_app(&mut self, ui: &mut Ui) {
-        page_header(ui, "Per-app settings", |_| {});
-        section_heading(ui, "Sensitivity");
-        let previous = self.scope;
-        if scope_bar(ui, &self.apps, &mut self.scope).add_app {
-            self.adding_app = true;
-        }
-        if previous != self.scope {
-            self.scoped_slider = SliderValue::default();
-            self.panel_slider = SliderValue::default();
-        }
-        if self.adding_app {
-            ui.horizontal(|ui| {
-                ui.label("App name");
-                let field = ui.text_edit_singleline(&mut self.new_app);
-                let name = self.new_app.trim();
-                let enter =
-                    field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
-                if (button(ui, "Add").clicked() || enter)
-                    && !name.is_empty()
-                    && !self.apps.iter().any(|app| app == name)
-                {
-                    self.apps.push(name.into());
-                    self.app_values.push(None);
-                    self.scope = self.apps.len();
-                    self.scoped_slider = SliderValue::default();
-                    self.panel_slider = SliderValue::default();
-                    self.new_app.clear();
-                    self.adding_app = false;
-                }
-            });
-        }
-
-        let index = self.scope.checked_sub(1);
-        let own = index.and_then(|i| self.app_values[i]);
-        let value = own.unwrap_or(self.dpi);
-        let everywhere = self.dpi.to_string();
-        let row = Row {
-            description: Some("Set how far the pointer moves when you move the mouse."),
-            ..Row::new("Pointer speed")
-        };
-        let control = |ui: &mut Ui| {
-            slider(
-                ui,
-                "Pointer speed",
-                value,
-                200..=3200,
-                &mut self.scoped_slider,
-            )
-        };
-        let (change, reset) = if own.is_some() {
-            own_setting_row(ui, row, &everywhere, control)
-        } else {
-            (setting_row(ui, row, control), false)
-        };
-        self.set_scoped_dpi(change, reset);
-
-        section_heading(ui, "Devices");
-        let own = index.and_then(|i| self.app_values[i]);
-        let value = own.unwrap_or(self.dpi);
-        let everywhere = self.dpi.to_string();
-        let mut panel_change = (None, false);
-        device_grid(ui, &devices(), |index, controls| {
-            if index == 0 {
-                let control =
-                    |ui: &mut Ui| slider(ui, "DPI", value, 200..=3200, &mut self.panel_slider);
-                panel_change = if own.is_some() {
-                    controls.own_value(Row::new("DPI"), &everywhere, control)
-                } else {
-                    (controls.add(Row::new("DPI"), control), false)
-                };
-            } else {
-                controls.add(Row::new("Hear own voice"), |ui| {
-                    switch(ui, "Hear own voice", &mut self.sound)
-                });
-            }
-        });
-        self.set_scoped_dpi(panel_change.0, panel_change.1);
-    }
-
-    fn set_scoped_dpi(&mut self, changed: Option<i32>, reset: bool) {
-        if let Some(index) = self.scope.checked_sub(1) {
-            if reset {
-                self.app_values[index] = None;
-            } else if let Some(value) = changed {
-                self.app_values[index] = Some(value);
-            }
-        } else if let Some(value) = changed {
-            self.dpi = value;
-        }
-    }
-
     fn notices(&mut self, ui: &mut Ui) {
         section_heading(ui, "Device messages");
         for (index, (severity, text, action)) in [
             (
-                Severity::Info,
-                "The active profile is saved on this computer.",
+                Severity::Warning,
+                "The device is off or out of range.",
                 None,
             ),
             (
@@ -355,7 +229,6 @@ impl Gallery {
                 },
             );
             connection_text(ui, Connection::Wireless);
-            connection_text(ui, Connection::Disconnected);
             ui.label(ty::strong("1600 DPI", ty::LARGE_VALUE));
         });
     }
@@ -385,7 +258,10 @@ impl Gallery {
             });
         let side = if ui.available_width() < 640.0 { 12 } else { 24 };
         egui::CentralPanel::default()
-            .frame(egui::Frame::central_panel(ui.style()).inner_margin(egui::Margin::symmetric(side, 8)))
+            .frame(
+                egui::Frame::central_panel(ui.style())
+                    .inner_margin(egui::Margin::symmetric(side, 8)),
+            )
             .show(ui, |ui| {
                 let page = egui::ScrollArea::vertical()
                     .id_salt(self.selected)
@@ -400,7 +276,6 @@ impl Gallery {
                             self.notices(ui);
                             icons(ui);
                         }
-                        2 => self.per_app(ui),
                         _ => samples(ui),
                     });
                 (page.content_size.y, page.inner_rect.height())
@@ -446,11 +321,6 @@ fn nav_items() -> [NavItem<'static>; PAGE_COUNT] {
             status: "",
         },
         NavItem {
-            name: "Per-app settings",
-            icon: Icon::Profiles,
-            status: "",
-        },
-        NavItem {
             name: "Control states",
             icon: Icon::Keyboard,
             status: "",
@@ -459,7 +329,7 @@ fn nav_items() -> [NavItem<'static>; PAGE_COUNT] {
 }
 
 fn samples(ui: &mut Ui) {
-    page_header(ui, "Control states", |_| {});
+    page_header(ui, "Control states", 0.0, |_| {});
     for (label, state) in [
         ("Rest", State::Rest),
         ("Hover", State::Hover),

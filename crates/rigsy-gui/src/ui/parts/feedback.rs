@@ -1,9 +1,7 @@
 use eframe::egui;
 use egui::{vec2, Align, Label, Layout, Rect, Response, RichText, Sense, Ui, UiBuilder};
 
-use super::{
-    button, describe, everywhere_line, focus, icon_button, labelled_control, state, surface, Row,
-};
+use super::{button, describe, focus, icon_button, labelled_control, state, surface, Row};
 use crate::ui::{icons::Icon, palette::Palette, typography as ty};
 
 #[derive(Clone, Copy)]
@@ -27,7 +25,13 @@ pub fn info_note(ui: &mut Ui, severity: Severity, text: &str) {
     message(ui, severity, text, None, false);
 }
 
-fn message(ui: &mut Ui, severity: Severity, text: &str, action: Option<&str>, dismissible: bool) -> InfoResult {
+fn message(
+    ui: &mut Ui,
+    severity: Severity,
+    text: &str,
+    action: Option<&str>,
+    dismissible: bool,
+) -> InfoResult {
     let p = Palette::of(ui);
     let (fill, ink, icon, role) = match severity {
         Severity::Info => (p.info_fill, p.ink, Icon::Info, egui::Role::Status),
@@ -58,7 +62,13 @@ fn message(ui: &mut Ui, severity: Severity, text: &str, action: Option<&str>, di
                 ui.set_min_width(ui.available_width());
                 icon.show(ui, ink);
                 let width = ui.available_width();
-                let reserved = if action.is_some() { 145.0 } else if dismissible { 45.0 } else { 0.0 };
+                let reserved = if action.is_some() {
+                    145.0
+                } else if dismissible {
+                    45.0
+                } else {
+                    0.0
+                };
                 ui.allocate_ui_with_layout(
                     vec2((width - reserved).max(32.0), 32.0),
                     Layout::left_to_right(Align::Center),
@@ -120,14 +130,12 @@ pub fn battery_sign(ui: &mut Ui, battery: Battery) -> Response {
 pub enum Connection {
     Usb,
     Wireless,
-    Disconnected,
 }
 
 pub fn connection_text(ui: &mut Ui, connection: Connection) -> Response {
     let (label, icon) = match connection {
         Connection::Usb => ("USB", Icon::Plug),
         Connection::Wireless => ("Connected", Icon::Check),
-        Connection::Disconnected => ("Disconnected", Icon::Warning),
     };
     let p = Palette::of(ui);
     ui.horizontal(|ui| {
@@ -159,54 +167,34 @@ impl QuickControls<'_> {
     }
 
     pub fn edit<T>(
-        &mut self, edits: &mut super::RowEdit, row: Row<'_>, value: &mut T,
-        control: impl FnOnce(&mut Ui, &mut T), label: impl FnOnce(&T) -> String,
-    )
-    where T: Clone + PartialEq + Send + Sync + 'static,
+        &mut self,
+        edits: &mut super::RowEdit,
+        row: Row<'_>,
+        value: &mut T,
+        control: impl FnOnce(&mut Ui, &mut T),
+        label: impl FnOnce(&T) -> String,
+    ) where
+        T: Clone + PartialEq + Send + Sync + 'static,
     {
         let id = self.ui.make_persistent_id(row.title);
         let mut next = value.clone();
-        egui::Frame::new().inner_margin(egui::Margin::symmetric(7, 2)).show(self.ui, |ui| {
-            labelled_control(ui, &row, |ui| control(ui, &mut next));
-            *value = edits.track(ui, id, value.clone(), next, label);
-        });
+        egui::Frame::new()
+            .inner_margin(egui::Margin::symmetric(7, 2))
+            .show(self.ui, |ui| {
+                labelled_control(ui, &row, |ui| control(ui, &mut next));
+                *value = edits.track(ui, id, value.clone(), next, label);
+            });
     }
 
     pub fn add<R>(&mut self, row: Row<'_>, control: impl FnOnce(&mut Ui) -> R) -> R {
-        self.show(row, None, control).0
-    }
-
-    pub fn own_value<R>(
-        &mut self,
-        row: Row<'_>,
-        everywhere: &str,
-        control: impl FnOnce(&mut Ui) -> R,
-    ) -> (R, bool) {
-        self.show(row, Some(everywhere), control)
-    }
-
-    fn show<R>(
-        &mut self,
-        row: Row<'_>,
-        everywhere: Option<&str>,
-        control: impl FnOnce(&mut Ui) -> R,
-    ) -> (R, bool) {
-        let p = Palette::of(self.ui);
-        let fill = if everywhere.is_some() {
-            p.own_fill
-        } else {
-            p.row
-        };
+        let fill = Palette::of(self.ui).row;
         egui::Frame::new()
             .fill(fill)
             .corner_radius(4)
             .inner_margin(egui::Margin::symmetric(7, 2))
             .show(self.ui, |ui| {
                 ui.visuals_mut().text_edit_bg_color = Some(fill);
-                let response = labelled_control(ui, &row, control);
-                let reset = everywhere
-                    .is_some_and(|value| everywhere_line(ui, value, row.disabled_reason.is_none()));
-                (response, reset)
+                labelled_control(ui, &row, control)
             })
             .inner
     }
@@ -241,8 +229,13 @@ pub fn device_grid(
         for (column, panel) in panels.iter().enumerate() {
             let index = row * columns + column;
             let left = origin + vec2(column as f32 * (panel_width + gap), 0.0);
-            let bounds = Rect::from_min_max(left, egui::pos2(left.x + panel_width, ui.max_rect().bottom().max(left.y)));
-            let (cell, frame, picked) = device_cell(ui, style, bounds, index, panel, |rows| controls(index, rows));
+            let bounds = Rect::from_min_max(
+                left,
+                egui::pos2(left.x + panel_width, ui.max_rect().bottom().max(left.y)),
+            );
+            let (cell, frame, picked) = device_cell(ui, style, bounds, index, panel, |rows| {
+                controls(index, rows)
+            });
             if picked {
                 opened = Some(index);
             }
@@ -251,7 +244,9 @@ pub fn device_grid(
         }
         for (mut cell, mut frame) in frames {
             let origin = frame.content_ui.min_rect().min;
-            frame.content_ui.expand_to_include_rect(Rect::from_min_size(origin, vec2(0.0, height)));
+            frame
+                .content_ui
+                .expand_to_include_rect(Rect::from_min_size(origin, vec2(0.0, height)));
             frame.end(&mut cell);
         }
         ui.advance_cursor_after_rect(Rect::from_min_size(
@@ -263,7 +258,11 @@ pub fn device_grid(
 }
 
 fn device_cell(
-    ui: &mut Ui, style: egui::Frame, bounds: Rect, index: usize, panel: &DevicePanel<'_>,
+    ui: &mut Ui,
+    style: egui::Frame,
+    bounds: Rect,
+    index: usize,
+    panel: &DevicePanel<'_>,
     controls: impl FnOnce(&mut QuickControls<'_>),
 ) -> (Ui, egui::containers::frame::Prepared, bool) {
     let mut cell = ui.new_child(UiBuilder::new().id_salt(index).max_rect(bounds));

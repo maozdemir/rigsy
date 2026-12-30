@@ -1,5 +1,7 @@
 use super::*;
 use crate::home::put_config;
+use rigsy_core::layout::{Body, Layout};
+
 use crate::ui::{palette::Palette, parts::*};
 
 impl App {
@@ -11,7 +13,7 @@ impl App {
             .cloned()
             .unwrap_or_default();
         let before = config.clone();
-        self.device_notes(ui, d, &st, &config);
+        self.device_notes(ui, d, &st);
         self.drawing(ui, d, &st, &mut config);
         self.pictures.colour_choice(ui, d, &mut self.settings);
         match &st.link {
@@ -34,46 +36,18 @@ impl App {
         }
     }
 
-    fn device_notes(&self, ui: &mut Ui, d: &Device, st: &Status, config: &DeviceConfig) {
-        ui.horizontal_wrapped(|ui| {
-            ui.label(match st.link {
-                Link::Ready => "Connected".into(),
-                _ => rail_state(st),
-            });
-            if let Some(percent) = st.battery.filter(|_| st.link == Link::Ready) {
-                battery_sign(
-                    ui,
-                    Battery {
-                        percent,
-                        charging: st.charging == Some(true),
-                    },
-                );
-            }
-            if self.tab == Tab::Audio && st.mic_muted == Some(true) {
-                ui.label("Microphone muted");
-            }
-            let detail = stage_line(d, st, config, self.tab);
-            if !detail.is_empty()
-                && !matches!(self.tab, Tab::Battery | Tab::Audio)
-                && st.link == Link::Ready
-            {
-                ui.label(egui::RichText::new(detail).weak());
-            }
-        });
+    pub(super) fn device_status_line(&self, ui: &mut Ui, d: &Device) {
+        let fallback = DeviceConfig::default();
+        let config = self.list[self.current]
+            .devices
+            .get(&d.id)
+            .unwrap_or(&fallback);
+        status_line(ui, d, &d.status(), config);
+    }
+
+    fn device_notes(&self, ui: &mut Ui, d: &Device, st: &Status) {
         if st.link == Link::Asleep {
-            info_note(ui, Severity::Info, "The device is off or out of range.");
-        }
-        if d.simulated {
-            info_note(ui, Severity::Info, "Simulated device");
-        }
-        if d.model.has_live_pointer() {
-            info_note(
-                ui,
-                Severity::Info,
-                "Battery and DPI tested on real hardware",
-            );
-        } else if d.model.hardware_untested() {
-            info_note(ui, Severity::Warning, "Not tested on real hardware");
+            info_note(ui, Severity::Warning, "The device is off or out of range.");
         }
         if d.model.has_logitech_battery() && !d.simulated && self.running.ghub() {
             info_note(ui, Severity::Warning, "G HUB is running");
@@ -88,31 +62,26 @@ impl App {
 
     fn drawing(&mut self, ui: &mut Ui, d: &Device, st: &Status, config: &mut DeviceConfig) {
         let p = Palette::of(ui);
-        let height = (ui.ctx().viewport_rect().height() * 0.36).clamp(210.0, 390.0);
-        egui::Frame::new()
-            .fill(p.drawing_panel)
-            .stroke(Stroke::new(1.0, p.line))
-            .corner_radius(8)
-            .inner_margin(20)
-            .show(ui, |ui| {
-                let (canvas, _) = ui
-                    .allocate_exact_size(vec2(ui.available_width(), height), egui::Sense::hover());
-                let lights = self.tab == Tab::Lighting && d.model.has_lights();
-                let none = BTreeSet::new();
-                let view = Stage {
-                    layout: d.model.layout(),
-                    frame: &st.frame,
-                    picked: if lights { &self.light.picked } else { &none },
-                    pickable: lights && config.lighting.is_some(),
-                    painting: self.light.painting(config),
-                    button: self.lit.filter(|_| self.tab == Tab::Buttons),
-                };
-                let picture = self.pictures.texture(ui, d, st, &self.settings, canvas);
-                if let Some(touch) = view.show(ui, canvas, picture) {
-                    let extend = ui.input(|i| i.modifiers.shift || i.modifiers.command);
-                    self.light.touch(config, touch, extend);
-                }
-            });
+        drawing_frame(p).show(ui, |ui| {
+            let height = drawing_height(d.model.layout(), ui.available_width());
+            let (canvas, _) =
+                ui.allocate_exact_size(vec2(ui.available_width(), height), egui::Sense::hover());
+            let lights = self.tab == Tab::Lighting && d.model.has_lights();
+            let none = BTreeSet::new();
+            let view = Stage {
+                layout: d.model.layout(),
+                frame: &st.frame,
+                picked: if lights { &self.light.picked } else { &none },
+                pickable: lights && config.lighting.is_some(),
+                painting: self.light.painting(config),
+                button: self.lit.filter(|_| self.tab == Tab::Buttons),
+            };
+            let picture = self.pictures.texture(ui, d, st, &self.settings, canvas);
+            if let Some(touch) = view.show(ui, canvas, picture) {
+                let extend = ui.input(|i| i.modifiers.shift || i.modifiers.command);
+                self.light.touch(config, touch, extend);
+            }
+        });
     }
 
     fn device_tabs(&mut self, ui: &mut Ui, d: &Device) {
@@ -121,9 +90,8 @@ impl App {
             let mut selected = self.tab;
             tab_list(ui, "Device sections", &mut selected, &tabs);
             self.tab = selected;
-        } else if let Some((tab, label)) = tabs.first() {
+        } else if let Some((tab, _)) = tabs.first() {
             self.tab = *tab;
-            section_heading(ui, label);
         }
     }
 
@@ -226,36 +194,124 @@ pub(super) fn rail_state(st: &Status) -> String {
     }
 }
 
-fn stage_line(d: &Device, st: &Status, c: &DeviceConfig, tab: Tab) -> String {
-    match tab {
-        _ if st.link != Link::Ready => rail_state(st),
-        Tab::Lighting => lighting::headline(c),
-        Tab::Audio => match (st.battery, st.mic_muted) {
-            (Some(b), Some(true)) => format!("Battery {b}%, microphone muted"),
-            (Some(b), _) => format!("Battery {b}%"),
-            (None, Some(true)) => "Microphone muted".into(),
-            (None, _) => rail_state(st),
-        },
-        Tab::Equaliser => match c.headset.as_ref().and_then(|h| h.equalizer) {
-            Some(curve) => curve_name(&curve).into(),
-            None => "The headset's own curve".into(),
-        },
-        Tab::Battery => rail_state(st),
-        Tab::Sensitivity if d.model.has_live_pointer() => st
-            .live_pointer
-            .dpi
-            .map_or_else(|| rail_state(st), |dpi| format!("{dpi} DPI")),
-        Tab::Sensitivity => match &c.pointer {
-            Some(p) => {
-                let i = st
-                    .active_stage
-                    .map_or(p.active_stage, usize::from)
-                    .min(p.stages.len() - 1);
-                format!("{} DPI", p.stages[i].dpi)
+pub(crate) fn status_line(ui: &mut Ui, d: &Device, st: &Status, config: &DeviceConfig) {
+    let mut items = vec![if st.link == Link::Ready {
+        "Connected".into()
+    } else {
+        rail_state(st)
+    }];
+    if let Some(battery) = st.battery {
+        items.push(if st.charging == Some(true) {
+            format!("{battery}%, charging")
+        } else {
+            format!("{battery}%")
+        });
+    }
+    if let Some(detail) = device_detail(d, st, config) {
+        items.push(detail);
+    }
+    items.push(
+        if d.simulated {
+            "Simulated device"
+        } else if d.model.tested || d.model.has_live_pointer() {
+            "Tested"
+        } else {
+            "Not tested on real hardware"
+        }
+        .into(),
+    );
+    let font = egui::FontId::proportional(crate::ui::typography::SECONDARY);
+    let dot = ui.fonts_mut(|fonts| fonts.has_glyph(&font, '·'));
+    let line = items.join(if dot { " · " } else { " | " });
+    ui.add(
+        egui::Label::new(
+            egui::RichText::new(&line)
+                .font(font)
+                .color(Palette::of(ui).ink_soft),
+        )
+        .truncate(),
+    )
+    .on_hover_text(line);
+}
+
+fn device_detail(d: &Device, st: &Status, config: &DeviceConfig) -> Option<String> {
+    if d.model.has_live_pointer() {
+        return st.live_pointer.dpi.map(|dpi| format!("{dpi} DPI"));
+    }
+    if d.model.has_pointer_settings() {
+        let dpi = if let Some(pointer) = &config.pointer {
+            let i = st.active_stage.map_or(pointer.active_stage, usize::from);
+            pointer.stages.get(i).map(|stage| stage.dpi)
+        } else {
+            st.stored_stages.as_ref().and_then(|stages| {
+                let i = usize::from(st.active_stage?);
+                stages.get(i).map(|(dpi, _)| *dpi)
+            })
+        };
+        return Some(dpi.map_or_else(|| "Stored DPI".into(), |dpi| format!("{dpi} DPI")));
+    }
+    d.model.has_lights().then(|| lighting::headline(config))
+}
+
+pub(crate) fn drawing_frame(p: Palette) -> egui::Frame {
+    egui::Frame::new()
+        .fill(p.drawing_panel)
+        .stroke(Stroke::new(1.0, p.line))
+        .corner_radius(8)
+        .inner_margin(12)
+}
+
+pub(crate) fn drawing_height(layout: &Layout, width: f32) -> f32 {
+    let max_height = match layout.body {
+        Body::Keyboard | Body::Mat => 340.0,
+        _ => 174.0,
+    };
+    let area = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(width, max_height));
+    crate::stage::body_size(layout, area).y
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Tab {
+    Lighting,
+    Sensitivity,
+    Buttons,
+    Macros,
+    Memory,
+    Audio,
+    Equaliser,
+    Battery,
+}
+
+impl Tab {
+    pub(super) fn of(d: &Device) -> Vec<(Tab, &'static str)> {
+        let mut t = Vec::new();
+        if d.model.has_lights() {
+            t.push((Tab::Lighting, "Lighting"));
+        }
+        if d.model.has_live_pointer() {
+            t.push((Tab::Sensitivity, "Sensitivity"));
+        } else if d.model.has_logitech_battery() {
+            t.push((Tab::Battery, "Battery"));
+        }
+        if d.model.has_pointer_settings() {
+            t.extend([
+                (Tab::Sensitivity, "Sensitivity"),
+                (Tab::Buttons, "Buttons"),
+                (Tab::Macros, "Macros"),
+                (Tab::Memory, "On-board memory"),
+            ]);
+        }
+        if d.model.has_audio() {
+            let label = if d.model.is_headset() {
+                "Audio"
+            } else {
+                "Microphone"
+            };
+            t.push((Tab::Audio, label));
+            if abilities(d.model.protocol).equalizer {
+                t.push((Tab::Equaliser, "Equaliser"));
             }
-            None => "Stored DPI".into(),
-        },
-        _ if d.model.has_pointer_settings() => String::new(),
-        _ => "Connected".into(),
+        }
+        t
     }
 }

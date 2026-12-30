@@ -7,34 +7,16 @@ mod lifecycle;
 mod lifecycle_tests;
 mod lighting;
 mod live_pointer;
-#[allow(
-    dead_code,
-    reason = "The device sections are adopting the shared controls separately."
-)]
 mod pictures;
 mod pointer;
 mod profiles;
 mod settings_page;
 mod sound;
-#[allow(
-    dead_code,
-    reason = "The device sections are adopting the shared controls separately."
-)]
 mod stage;
 #[cfg(any(windows, test))]
 mod startup;
-#[allow(
-    dead_code,
-    reason = "Legacy colours are still used by device sections."
-)]
-mod theme;
 mod ui;
 mod updates;
-#[allow(
-    dead_code,
-    reason = "The device sections are adopting the shared controls separately."
-)]
-mod widgets;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
@@ -48,6 +30,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use device_page::Tab;
 use eframe::egui::{self, vec2, Color32, Rect, Stroke, Ui, Vec2};
 use lighting::LightUi;
 use pointer::{MacroEdit, MacroUi};
@@ -59,7 +42,7 @@ use rigsy_core::{
     profile::{DeviceConfig, Profile, Settings, Store, StoreError},
     protocol::{
         dart::{Binding, Button},
-        headset::{abilities, curve_name},
+        headset::abilities,
     },
     updater::Verified,
     Rgb,
@@ -84,7 +67,10 @@ fn main() -> anyhow::Result<()> {
 }
 
 fn run() -> anyhow::Result<Option<(Verified, bool)>> {
-    if std::env::args_os().nth(1).is_some_and(|arg| arg == "--gallery") {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--gallery")
+    {
         ui::gallery::run(std::env::args().skip(2))?;
         return Ok(None);
     }
@@ -104,7 +90,9 @@ fn open_window(launch: lifecycle::Launch) -> anyhow::Result<Option<(Verified, bo
     } else {
         (None, false)
     };
-    let lifecycle::Launch { demo, config, page, .. } = launch;
+    let lifecycle::Launch {
+        demo, config, page, ..
+    } = launch;
     // Demo edits stay out of the real configuration unless asked for.
     let relaunch = config.is_none();
     let dir = Store::config_dir(config, demo)?;
@@ -224,52 +212,6 @@ fn icon() -> egui::IconData {
         height: N as u32,
     }
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Tab {
-    Lighting,
-    Sensitivity,
-    Buttons,
-    Macros,
-    Memory,
-    Audio,
-    Equaliser,
-    Battery,
-}
-
-impl Tab {
-    fn of(d: &Device) -> Vec<(Tab, &'static str)> {
-        let mut t = Vec::new();
-        if d.model.has_lights() {
-            t.push((Tab::Lighting, "Lighting"));
-        }
-        if d.model.has_live_pointer() {
-            t.push((Tab::Sensitivity, "Sensitivity"));
-        } else if d.model.has_logitech_battery() {
-            t.push((Tab::Battery, "Battery"));
-        }
-        if d.model.has_pointer_settings() {
-            t.extend([
-                (Tab::Sensitivity, "Sensitivity"),
-                (Tab::Buttons, "Buttons"),
-                (Tab::Macros, "Macros"),
-                (Tab::Memory, "On-board memory"),
-            ]);
-        }
-        if d.model.has_audio() {
-            let label = if d.model.is_headset() {
-                "Audio"
-            } else {
-                "Microphone"
-            };
-            t.push((Tab::Audio, label));
-            if abilities(d.model.protocol).equalizer {
-                t.push((Tab::Equaliser, "Equaliser"));
-            }
-        }
-        t
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum View {
     Home,

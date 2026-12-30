@@ -8,7 +8,7 @@ pub use buttons::buttons;
 pub use macros::{macros, MacroEdit, MacroUi};
 pub use memory::onboard;
 
-use eframe::egui::{DragValue, Slider, Ui};
+use eframe::egui::{DragValue, Ui};
 use rigsy_core::{
     manager::Status,
     profile::{DeviceConfig, Pointer},
@@ -18,7 +18,7 @@ use rigsy_core::{
 use crate::ui::parts::{
     button,
     device_controls::{colour_well, edit_on_release, name_control, number, setting, wide_setting},
-    drop_down, main_button, section_heading, switch, Row,
+    drop_down, main_button, section_heading, slider_rail, switch, Row, SliderRail,
 };
 
 pub fn sensitivity(ui: &mut Ui, c: &mut DeviceConfig, st: &Status, wireless: bool) {
@@ -108,12 +108,13 @@ fn stage(ui: &mut Ui, pointer: &mut Pointer, index: usize, on: usize) {
 fn stage_dpi(ui: &mut Ui, saved: u16, name: &str) -> Option<u16> {
     let bounds = f64::from(DPI_MIN)..=f64::from(DPI_MAX);
     edit_on_release(ui, name, f64::from(saved), |ui, value| {
-        ui.spacing_mut().slider_width = (ui.available_width() - 178.0).clamp(36.0, 155.0);
-        let rail = ui.add(
-            Slider::new(value, bounds.clone())
-                .logarithmic(true)
-                .step_by(f64::from(DPI_STEP))
-                .show_value(false),
+        let width = (ui.available_width() - 178.0).clamp(36.0, 155.0);
+        let rail = slider_rail(
+            ui,
+            SliderRail::Logarithmic(width),
+            value,
+            bounds.clone(),
+            f64::from(DPI_STEP),
         );
         name_control(ui, &rail, name);
         let field = ui.add(

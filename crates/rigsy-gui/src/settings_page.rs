@@ -2,8 +2,8 @@ use super::*;
 use crate::ui::parts::*;
 use rigsy_core::profile::Theme;
 
-const THEMES: [(Theme, &str); 3] = [
-    (Theme::Follow, "Follow"),
+pub(crate) const THEMES: [(Theme, &str); 3] = [
+    (Theme::Follow, "Same as Windows"),
     (Theme::Light, "Light"),
     (Theme::Dark, "Dark"),
 ];
@@ -33,7 +33,7 @@ impl App {
                 &mut self.settings_edits,
             );
         } else {
-            info_note(ui, Severity::Info, "Updates are unavailable in demo mode.");
+            ui.weak("Updates are unavailable in demo mode.");
         }
 
         self.device_and_profile_settings(ui);
@@ -59,10 +59,7 @@ impl App {
         section_heading(ui, "Appearance");
         let theme = self.settings_edits.setting(
             ui,
-            Row {
-                description: Some("Follow uses the Windows setting."),
-                ..Row::new("Theme")
-            },
+            Row::new("Theme"),
             self.settings.theme,
             |ui, value| {
                 drop_down(ui, "Theme", value, &THEMES);

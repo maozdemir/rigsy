@@ -1,9 +1,6 @@
 use eframe::egui;
-use std::ops::RangeInclusive;
 
-use egui::{
-    pos2, vec2, Align, Align2, Color32, Layout, Rect, Response, Sense, Stroke, StrokeKind, Ui,
-};
+use egui::{vec2, Align, Align2, Color32, Layout, Rect, Response, Sense, Stroke, StrokeKind, Ui};
 
 use super::{describe, focus, state, surface, State};
 use crate::ui::{icons::Icon, palette::Palette, typography as ty};
@@ -14,7 +11,6 @@ enum ButtonKind {
     Main,
     Danger,
     Choice(bool),
-    Chip(bool),
 }
 
 pub fn button(ui: &mut Ui, label: &str) -> Response {
@@ -31,14 +27,13 @@ pub fn dangerous_button(ui: &mut Ui, label: &str) -> Response {
 
 fn text_button(ui: &mut Ui, label: &str, kind: ButtonKind) -> Response {
     let font = egui::FontId::proportional(ty::BODY);
-    let chip = matches!(kind, ButtonKind::Chip(_));
-    let (_, rect) = ui.allocate_space(vec2(button_width(ui, label, chip), 32.0));
+    let (_, rect) = ui.allocate_space(vec2(button_width(ui, label), 32.0));
     let response = ui.interact(rect, ui.auto_id_with(label), Sense::click());
     let p = Palette::of(ui);
     let current = state(&response);
     let (fill, ink, edge) = match (kind, current) {
         (_, State::Disabled) => (p.row, p.disabled_ink, p.disabled_line),
-        (ButtonKind::Main | ButtonKind::Choice(true) | ButtonKind::Chip(true), _) => {
+        (ButtonKind::Main | ButtonKind::Choice(true), _) => {
             (accent(p, current), p.on_accent, Color32::TRANSPARENT)
         }
         (ButtonKind::Danger, _) => {
@@ -51,10 +46,10 @@ fn text_button(ui: &mut Ui, label: &str, kind: ButtonKind) -> Response {
         }
         _ => (surface(p, current), p.ink, outline(p, current)),
     };
-    paint_button(ui, &response, fill, edge, if chip { 16 } else { 5 });
+    paint_button(ui, &response, fill, edge, 5);
     ui.painter()
         .text(rect.center(), Align2::CENTER_CENTER, label, font, ink);
-    if let ButtonKind::Choice(selected) | ButtonKind::Chip(selected) = kind {
+    if let ButtonKind::Choice(selected) = kind {
         response.widget_info(|| {
             egui::WidgetInfo::selected(egui::Role::RadioButton, response.enabled(), selected, label)
         });
@@ -64,11 +59,11 @@ fn text_button(ui: &mut Ui, label: &str, kind: ButtonKind) -> Response {
     response
 }
 
-pub(super) fn chip(ui: &mut Ui, label: &str, selected: bool) -> Response {
-    text_button(ui, label, ButtonKind::Chip(selected))
+pub(super) fn tab_button(ui: &mut Ui, label: &str, selected: bool) -> Response {
+    text_button(ui, label, ButtonKind::Choice(selected))
 }
 
-pub(super) fn button_width(ui: &Ui, label: &str, chip: bool) -> f32 {
+pub(crate) fn button_width(ui: &Ui, label: &str) -> f32 {
     let width = ui
         .painter()
         .layout_no_wrap(
@@ -78,7 +73,7 @@ pub(super) fn button_width(ui: &Ui, label: &str, chip: bool) -> f32 {
         )
         .size()
         .x;
-    (width + if chip { 20.0 } else { 24.0 }).max(44.0)
+    (width + 24.0).max(44.0)
 }
 
 fn accent(p: Palette, state: State) -> Color32 {
@@ -173,6 +168,8 @@ pub fn switch(ui: &mut Ui, name: &str, on: &mut bool) -> Response {
     response
 }
 
+pub const DROP_DOWN_WIDTH: f32 = 162.0;
+
 pub fn drop_down<T: Copy + PartialEq>(
     ui: &mut Ui,
     name: &str,
@@ -187,19 +184,51 @@ pub fn drop_down<T: Copy + PartialEq>(
             .map_or("Choose", |(_, label)| *label)
     };
     let current = label_for(old);
-    let mut combo = super::named_combo(name)
-        .selected_text(current)
-        .width(142.0)
-        .show_ui(ui, |ui| {
-            for &(value, label) in choices {
-                ui.selectable_value(selected, value, label);
-            }
-        })
-        .response;
-    ui.ctx().accesskit_node_builder(combo.id, |node| {
-        node.set_label(name);
-        node.set_value(label_for(*selected));
-    });
+    let width = ui.available_width().clamp(90.0, DROP_DOWN_WIDTH);
+    let (_, rect) = ui.allocate_space(vec2(width, 32.0));
+    let mut combo = ui.interact(rect, ui.auto_id_with(name), Sense::click());
+    let p = Palette::of(ui);
+    let mode = state(&combo);
+    paint_button(ui, &combo, surface(p, mode), outline(p, mode), 5);
+    let ink = if combo.enabled() {
+        p.ink
+    } else {
+        p.disabled_ink
+    };
+    let arrow = Icon::ChevronDown;
+    arrow.paint(ui.painter(), rect.right_center() - vec2(14.0, 0.0), ink);
+    let label_rect = Rect::from_min_max(rect.min + vec2(12.0, 0.0), rect.max - vec2(27.0, 0.0));
+    let (_, galley, _) = egui::Label::new(egui::RichText::new(current).color(ink))
+        .truncate()
+        .layout_in_ui(
+            &mut ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(label_rect)
+                    .layout(Layout::left_to_right(Align::Center)),
+            ),
+        );
+    ui.painter().galley(
+        label_rect.left_center() - vec2(0.0, galley.size().y / 2.0),
+        galley,
+        ink,
+    );
+    describe(&combo, egui::Role::ComboBox, name);
+    if combo.enabled() {
+        egui::Popup::menu(&combo).width(width).show(|ui| {
+            egui::ScrollArea::vertical()
+                .max_height(260.0)
+                .show(ui, |ui| {
+                    for &(value, label) in choices {
+                        if tab_button(ui, label, *selected == value).clicked() {
+                            *selected = value;
+                            ui.close();
+                        }
+                    }
+                });
+        });
+    }
+    ui.ctx()
+        .accesskit_node_builder(combo.id, |node| node.set_value(label_for(*selected)));
     if *selected != old {
         combo.mark_changed();
     }
@@ -230,145 +259,4 @@ pub fn segmented<T: Copy + PartialEq>(
         changed
     })
     .inner
-}
-
-#[derive(Default)]
-pub struct SliderValue {
-    draft: Option<i32>,
-}
-
-impl SliderValue {
-    pub(super) fn from_draft(draft: Option<i32>) -> Self {
-        Self { draft }
-    }
-
-    pub(super) fn draft(&self) -> Option<i32> {
-        self.draft
-    }
-
-    pub fn update(
-        &mut self,
-        saved: i32,
-        candidate: i32,
-        held: bool,
-        bounds: &RangeInclusive<i32>,
-    ) -> Option<i32> {
-        let value = candidate.clamp(*bounds.start(), *bounds.end());
-        self.draft = held.then_some(value);
-        (!held && value != saved).then_some(value)
-    }
-}
-
-pub fn slider(
-    ui: &mut Ui,
-    name: &str,
-    saved: i32,
-    bounds: RangeInclusive<i32>,
-    edit: &mut SliderValue,
-) -> Option<i32> {
-    slider_step(ui, name, saved, bounds, edit, 1)
-}
-
-pub(super) fn slider_step(
-    ui: &mut Ui, name: &str, saved: i32, bounds: RangeInclusive<i32>,
-    edit: &mut SliderValue, step: i32,
-) -> Option<i32> {
-    const FIELD: f32 = 68.0;
-    let mut candidate = edit.draft.unwrap_or(saved);
-    let gap = ui.spacing().item_spacing.x;
-    let width = (ui.available_width() - FIELD - gap - SLIDER_HANDLE).clamp(24.0, 180.0);
-    ui.allocate_ui_with_layout(
-        vec2(width + SLIDER_HANDLE + gap + FIELD, SLIDER_HEIGHT),
-        Layout::left_to_right(Align::Center),
-        |ui| {
-            let rail = native_rail(ui, width, &mut candidate, bounds.clone(), step);
-            ui.ctx()
-                .accesskit_node_builder(rail.id, |node| node.set_label(name));
-            ui.add_space(SLIDER_HANDLE);
-            // The visible field uses a fixed slot, including while the number is being edited.
-            let field = ui.add_sized(
-                [FIELD, SLIDER_HEIGHT],
-                egui::DragValue::new(&mut candidate)
-                    .range(bounds.clone())
-                    .speed(f64::from(step))
-                    .update_while_editing(false),
-            );
-            ui.ctx()
-                .accesskit_node_builder(field.id, |node| node.set_label(format!("{name} value")));
-            paint_slider(ui, &rail, width, candidate, &bounds);
-            focus(ui, &rail);
-            focus(ui, &field);
-            let held = rail.is_pointer_button_down_on() || field.dragged();
-            edit.update(saved, candidate, held, &bounds)
-        },
-    )
-    .inner
-}
-
-const SLIDER_HANDLE: f32 = 9.0;
-const SLIDER_HEIGHT: f32 = 32.0;
-
-fn native_rail(
-    ui: &mut Ui, width: f32, candidate: &mut i32, bounds: RangeInclusive<i32>, step: i32,
-) -> Response {
-    ui.scope(|ui| {
-        ui.spacing_mut().slider_width = width;
-        ui.spacing_mut().interact_size.y = SLIDER_HEIGHT;
-        let visuals = ui.visuals_mut();
-        for widget in [
-            &mut visuals.widgets.inactive,
-            &mut visuals.widgets.hovered,
-            &mut visuals.widgets.active,
-            &mut visuals.widgets.noninteractive,
-        ] {
-            widget.bg_fill = Color32::TRANSPARENT;
-            widget.bg_stroke = Stroke::NONE;
-            widget.fg_stroke = Stroke::NONE;
-        }
-        ui.add(
-            egui::Slider::new(candidate, bounds)
-                .trailing_fill(false)
-                .step_by(f64::from(step))
-                .show_value(false)
-                .handle_shape(egui::style::HandleShape::Rect {
-                    aspect_ratio: SLIDER_HANDLE / (SLIDER_HEIGHT / 2.5),
-                }),
-        )
-    }).inner
-}
-
-fn paint_slider(ui: &Ui, rail: &Response, width: f32, candidate: i32, bounds: &RangeInclusive<i32>) {
-    let p = Palette::of(ui);
-    let current = state(rail);
-    let (neutral, accent) = if current == State::Disabled {
-        (p.disabled_line, p.disabled_ink)
-    } else {
-        (p.control_line, p.accent)
-    };
-    let fraction = egui::remap_clamp(
-        candidate as f64,
-        f64::from(*bounds.start())..=f64::from(*bounds.end()),
-        0.0..=1.0,
-    ) as f32;
-    let y = rail.rect.center().y;
-    let track = Rect::from_center_size(rail.rect.center(), vec2(width, 4.0));
-    let center = pos2(
-        egui::lerp((track.left() + SLIDER_HANDLE)..=(track.right() - SLIDER_HANDLE), fraction),
-        y,
-    );
-    ui.painter().rect_filled(track, 2, neutral);
-    ui.painter().rect_filled(
-        Rect::from_min_max(track.min, pos2(center.x, track.bottom())),
-        2,
-        accent,
-    );
-    let fill = ui.visuals().text_edit_bg_color.unwrap_or(p.row);
-    ui.painter()
-        .circle(center, SLIDER_HANDLE - 0.5, fill, Stroke::new(1.0, neutral));
-    let dot = match current {
-        State::Hover => 5.0,
-        State::Pressed => 3.0,
-        _ => 4.0,
-    };
-    ui.painter().circle_filled(center, dot, accent);
 }

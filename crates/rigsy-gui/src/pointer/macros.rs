@@ -109,7 +109,7 @@ pub fn macros(ui: &mut Ui, s: &mut MacroUi, list: &mut Vec<Macro>) -> Option<Mac
     let taken: Vec<_> = list.iter().map(|m| m.name.clone()).collect();
     let m = &mut list[s.index];
     let edit = rename(ui, s, m, &taken);
-    setting(ui, "Repeat", "Choose how long the macro plays.", |ui| {
+    setting(ui, "Repeat", "", |ui| {
         drop_down(
             ui,
             "Repeat",
@@ -172,7 +172,7 @@ fn select_macro(ui: &mut Ui, s: &mut MacroUi, list: &mut Vec<Macro>) -> bool {
     }
     s.index = s.index.min(list.len() - 1);
     let mut selected = s.index;
-    setting(ui, "Macro", "Choose which macro to edit.", |ui| {
+    setting(ui, "Macro", "", |ui| {
         let options: Vec<_> = list
             .iter()
             .enumerate()

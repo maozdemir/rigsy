@@ -7,14 +7,14 @@ mod edit;
 mod feedback;
 mod navigation;
 mod rows;
-mod scope;
+mod slider;
 
 pub use controls::*;
 pub use edit::*;
 pub use feedback::*;
 pub use navigation::*;
 pub use rows::*;
-pub use scope::*;
+pub use slider::*;
 
 use super::palette::Palette;
 

@@ -93,6 +93,7 @@ pub fn show(
             }
         })
         .inner;
+    ui.add_space(4.0);
     let copies: Vec<_> = list
         .iter()
         .map(|p| unique_name(list, &format!("{} copy", p.name)))
@@ -101,9 +102,22 @@ pub fn show(
     for (index, profile) in list.iter_mut().enumerate() {
         let result = ui
             .push_id(egui::IdSalt::new(&profile.name), |ui| {
-                let action = profile_row(ui, state, profile, index, index == current, count, &copies[index]);
-                profile_apps(ui, state, profile, running);
-                action
+                let name = profile.name.clone();
+                full_row(ui, &name, |ui| {
+                    let action = profile_row(
+                        ui,
+                        state,
+                        profile,
+                        index,
+                        index == current,
+                        count,
+                        &copies[index],
+                    );
+                    ui.indent("profile apps", |ui| {
+                        profile_apps(ui, state, profile, running)
+                    });
+                    action
+                })
             })
             .inner;
         action = result.or(action);
@@ -120,80 +134,109 @@ pub fn show(
 }
 
 fn profile_row(
-    ui: &mut Ui, state: &mut ProfilesUi, profile: &Profile,
-    index: usize, in_use: bool, count: usize, copy_name: &str,
-) -> Option<Action> {
-    let mut action = None;
-    full_row(ui, &profile.name, |ui| {
-        let status = match (in_use, profile.devices.len()) {
-            (true, _) => "In use".into(),
-            (false, 1) => "1 device".into(),
-            (false, count) => format!("{count} devices"),
-        };
-        ui.horizontal_wrapped(|ui| {
-            ui.strong(&profile.name);
-            ui.label(egui::RichText::new(status).weak());
-        });
-        if state.confirm_delete.as_ref() == Some(&profile.name) {
-            action = confirm(ui, state, profile, index);
-        } else if state
-            .rename
-            .as_ref()
-            .is_some_and(|edit| edit.profile == profile.name)
-        {
-            action = rename(ui, state, profile, index);
-        } else {
-            action = actions(ui, state, profile, index, count, in_use, copy_name);
-        }
-    });
-    action
-}
-
-fn actions(
     ui: &mut Ui,
     state: &mut ProfilesUi,
     profile: &Profile,
     index: usize,
-    count: usize,
     in_use: bool,
+    count: usize,
     copy_name: &str,
 ) -> Option<Action> {
-    ui.horizontal_wrapped(|ui| {
-        if !in_use && button(ui, "Use").clicked() {
-            return Some(Action::Use(index));
-        }
-        if button(ui, "Rename").clicked() {
-            state.rename = Some(Rename {
-                profile: profile.name.clone(),
-                value: profile.name.clone(),
-                focus: true,
-            });
-        }
-        if button(ui, "Duplicate").clicked() {
-            let mut copy = profile.clone();
-            copy.name = copy_name.into();
-            copy.apps.clear();
-            return Some(Action::Add(copy));
-        }
-        if button(ui, "Export").clicked() {
-            return Some(Action::FileDialog(FileDialog::Export(profile.clone())));
-        }
-        let delete = ui
-            .add_enabled_ui(count > 1, |ui| dangerous_button(ui, "Delete"))
-            .inner;
-        if count == 1 {
-            ui.label(
-                egui::RichText::new("Keep at least one profile.")
-                    .weak()
-                    .small(),
+    let result = ui
+        .horizontal(|ui| {
+            let controls = ["Use", "Rename", "More"]
+                .iter()
+                .map(|label| button_width(ui, label))
+                .sum::<f32>()
+                + 2.0 * ui.spacing().item_spacing.x;
+            let name_width =
+                (ui.available_width() - controls - ui.spacing().item_spacing.x).max(0.0);
+            ui.allocate_ui_with_layout(
+                egui::vec2(name_width, 32.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    let text_width = |label: &str| {
+                        ui.painter()
+                            .layout_no_wrap(
+                                label.into(),
+                                egui::TextStyle::Body.resolve(ui.style()),
+                                egui::Color32::WHITE,
+                            )
+                            .size()
+                            .x
+                    };
+                    let reserved = if in_use {
+                        text_width("In use") + ui.spacing().item_spacing.x
+                    } else {
+                        0.0
+                    };
+                    let width = (name_width - reserved).max(0.0);
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(width.min(text_width(&profile.name).ceil() + 2.0), 32.0),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.add(
+                                egui::Label::new(egui::RichText::new(&profile.name).strong())
+                                    .truncate(),
+                            )
+                            .on_hover_text(&profile.name)
+                        },
+                    );
+                    if in_use {
+                        ui.weak("In use");
+                    }
+                },
             );
-        }
-        if delete.clicked() {
-            state.confirm_delete = Some(profile.name.clone());
-        }
-        None
-    })
-    .inner
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let more = button(ui, "More").on_hover_text("Profile actions");
+                let result = egui::Popup::menu(&more)
+                    .show(|ui| {
+                        if button(ui, "Duplicate").clicked() {
+                            let mut copy = profile.clone();
+                            copy.name = copy_name.into();
+                            copy.apps.clear();
+                            return Some(Action::Add(copy));
+                        }
+                        if button(ui, "Export").clicked() {
+                            return Some(Action::FileDialog(FileDialog::Export(profile.clone())));
+                        }
+                        let delete = ui
+                            .add_enabled_ui(count > 1, |ui| dangerous_button(ui, "Delete"))
+                            .inner;
+                        if delete.clicked() {
+                            state.confirm_delete = Some(profile.name.clone());
+                        }
+                        None
+                    })
+                    .and_then(|response| response.inner);
+                if button(ui, "Rename").clicked() {
+                    state.rename = Some(Rename {
+                        profile: profile.name.clone(),
+                        value: profile.name.clone(),
+                        focus: true,
+                    });
+                }
+                let use_profile = ui.add_enabled_ui(!in_use, |ui| button(ui, "Use")).inner;
+                if use_profile.clicked() {
+                    Some(Action::Use(index))
+                } else {
+                    result
+                }
+            })
+            .inner
+        })
+        .inner;
+    if state.confirm_delete.as_ref() == Some(&profile.name) {
+        confirm(ui, state, profile, index).or(result)
+    } else if state
+        .rename
+        .as_ref()
+        .is_some_and(|edit| edit.profile == profile.name)
+    {
+        rename(ui, state, profile, index).or(result)
+    } else {
+        result
+    }
 }
 
 fn confirm(ui: &mut Ui, state: &mut ProfilesUi, profile: &Profile, index: usize) -> Option<Action> {

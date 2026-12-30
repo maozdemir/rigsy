@@ -1,7 +1,7 @@
 use eframe::egui::{
     epaint::PathShape, vec2, Align2, Color32, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2,
 };
-use rigsy_core::{layout::Body, protocol::dart::Button, Rgb};
+use rigsy_core::{protocol::dart::Button, Rgb};
 
 use crate::ui::{icons::Icon, palette::Palette, parts::device_controls::rgb};
 
@@ -302,16 +302,4 @@ pub(super) fn headset(p: &Painter, at: &impl Fn(f32, f32) -> Pos2, unit: f32, pa
         unit * 0.18,
         palette.control_line,
     );
-}
-
-/// Small device pictogram for the sidebar.
-pub fn glyph(p: &Painter, r: Rect, body: Body, ink: Color32) {
-    let icon = match body {
-        Body::Keyboard => Icon::Keyboard,
-        Body::Mouse => Icon::Mouse,
-        Body::Mat => Icon::MouseMat,
-        Body::Microphone => Icon::Microphone,
-        Body::Headset => Icon::Headset,
-    };
-    icon.paint(p, r.center(), ink);
 }

@@ -1,16 +1,10 @@
 use super::*;
 use crate::ui::{
     icons::Icon,
-    parts::{
-        device_controls::{text_field, wide_setting},
-        drop_down, icon_button, switch, Row,
-    },
+    parts::{device_controls::wide_setting, drop_down, icon_button, switch, Row},
 };
 
 pub(super) fn show(ui: &mut Ui, s: &mut LightUi, lighting: &mut Lighting) {
-    let names_key = ui.make_persistent_id("layer names");
-    let mut names: Vec<String> = ui.data(|data| data.get_temp(names_key)).unwrap_or_default();
-    names.resize_with(lighting.layers.len(), String::new);
     let mut add = "Choose";
     let choices = Effect::NAMES.map(|name| (name, name));
     if setting(
@@ -22,15 +16,14 @@ pub(super) fn show(ui: &mut Ui, s: &mut LightUi, lighting: &mut Lighting) {
         lighting
             .layers
             .push(Layer::new(Effect::preset(add, &[]).expect("known effect")));
-        names.push(String::new());
         s.layer = lighting.layers.len() - 1;
         s.picked.clear();
     }
     let n = lighting.layers.len();
     let mut action = None;
-    for (i, (layer, name)) in lighting.layers.iter_mut().zip(&mut names).enumerate().rev() {
+    for (i, layer) in lighting.layers.iter_mut().enumerate().rev() {
         ui.push_id(i, |ui| {
-            if let Some(to) = layer_row(ui, s, layer, name, i, n) {
+            if let Some(to) = layer_row(ui, s, layer, i, n) {
                 action = Some((i, to));
             }
         });
@@ -38,27 +31,17 @@ pub(super) fn show(ui: &mut Ui, s: &mut LightUi, lighting: &mut Lighting) {
     if let Some((from, to)) = action {
         if from == to {
             lighting.layers.remove(from);
-            names.remove(from);
             s.layer = (s.layer - usize::from(from < s.layer)).min(n.saturating_sub(2));
             s.picked.clear();
         } else {
             lighting.layers.swap(from, to);
-            names.swap(from, to);
             s.layer = to;
         }
     }
-    ui.data_mut(|data| data.insert_temp(names_key, names));
 }
 
-fn layer_row(
-    ui: &mut Ui,
-    s: &mut LightUi,
-    layer: &mut Layer,
-    name: &mut String,
-    i: usize,
-    n: usize,
-) -> Option<usize> {
-    let title = format!("Layer {}", i + 1);
+fn layer_row(ui: &mut Ui, s: &mut LightUi, layer: &mut Layer, i: usize, n: usize) -> Option<usize> {
+    let title = layer.effect.name();
     let scope = match (&layer.effect, &layer.only) {
         (Effect::Paint { leds }, _) => format!("{} painted lights", leds.len()),
         (_, Some(set)) => format!("{} lights", set.len()),
@@ -73,16 +56,15 @@ fn layer_row(
     } else {
         ""
     };
-    let detail = format!("{} on {scope}. {position}", layer.effect.name());
+    let detail = format!("{scope}. {position}");
     wide_setting(
         ui,
         Row {
             description: Some(detail.trim()),
-            ..Row::new(&title)
+            ..Row::new(title)
         },
         |ui| {
             ui.horizontal_wrapped(|ui| {
-                text_field(ui, &format!("{title} name"), name, 116.0);
                 switch(ui, &format!("Show {title}"), &mut layer.enabled);
                 if s.layer == i {
                     ui.label("Editing");

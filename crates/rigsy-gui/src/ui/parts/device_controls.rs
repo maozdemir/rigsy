@@ -3,6 +3,7 @@ use std::ops::RangeInclusive;
 use eframe::egui::{self, Response, Ui};
 use rigsy_core::Rgb;
 
+use super::slider::{native_rail, paint_slider, slider_width, SliderRail, SLIDER_HANDLE};
 use super::{control_enabled, expander, focus, info_bar, row_frame, setting_row, Row, Severity};
 use crate::ui::{icons::Icon, palette::Palette};
 
@@ -10,7 +11,7 @@ pub fn setting<R>(ui: &mut Ui, title: &str, text: &str, control: impl FnOnce(&mu
     setting_row(
         ui,
         Row {
-            description: Some(text),
+            description: (!text.is_empty()).then_some(text),
             ..Row::new(title)
         },
         control,
@@ -99,22 +100,24 @@ pub fn number(
     edit_on_release(ui, name, value, |ui, candidate| {
         let field_width = if suffix.is_empty() { 60.0 } else { 76.0 };
         let gap = ui.spacing().item_spacing.x;
-        let rail_width = (ui.available_width() - field_width - gap).clamp(26.0, 180.0);
+        let rail_width = slider_width(ui, field_width);
         ui.allocate_ui_with_layout(
-            egui::vec2(rail_width + gap + field_width, 32.0),
+            egui::vec2(rail_width + SLIDER_HANDLE + gap + field_width, 32.0),
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
-                ui.spacing_mut().slider_width = rail_width;
-                let rail = ui.add(
-                    egui::Slider::new(candidate, range.clone())
-                        .step_by(step)
-                        .show_value(false),
+                let rail = native_rail(
+                    ui,
+                    SliderRail::Horizontal(rail_width),
+                    candidate,
+                    range.clone(),
+                    step,
                 );
                 name_control(ui, &rail, name);
+                ui.add_space(SLIDER_HANDLE);
                 let field = ui.add_sized(
                     [field_width, 32.0],
                     egui::DragValue::new(candidate)
-                        .range(range)
+                        .range(range.clone())
                         .speed(step)
                         .suffix(suffix)
                         .update_while_editing(false),
@@ -123,6 +126,13 @@ pub fn number(
                 if field.changed() {
                     *candidate = ((f64::from(*candidate) / step).round() * step) as f32;
                 }
+                paint_slider(
+                    ui,
+                    &rail,
+                    SliderRail::Horizontal(rail_width),
+                    *candidate,
+                    &range,
+                );
                 (
                     rail.changed() || field.changed(),
                     rail.is_pointer_button_down_on() || field.dragged(),
@@ -170,7 +180,6 @@ pub fn colour_well(ui: &mut Ui, value: &mut Rgb, name: &str) {
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
             ui.set_width(236.0);
-            ui.spacing_mut().slider_width = 220.0;
             if let Some(picked) = edit_on_release(ui, name, *value, picker) {
                 *value = picked;
             }
@@ -261,7 +270,8 @@ const QUICK: [Rgb; 16] = [
 ];
 
 pub fn colour_list(ui: &mut Ui, colours: &mut Vec<Rgb>) {
-    ui.horizontal_wrapped(|ui| {
+    let layout = egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true);
+    ui.with_layout(layout, |ui| {
         for (i, colour) in colours.iter_mut().enumerate() {
             ui.push_id(i, |ui| {
                 colour_well(ui, colour, &format!("Colour {}", i + 1))

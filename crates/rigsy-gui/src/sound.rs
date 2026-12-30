@@ -31,16 +31,13 @@ pub fn show(ui: &mut Ui, config: &mut DeviceConfig, device: &Device, status: &St
     engine_status(ui, status, &message);
     let old = config.sound.clone().unwrap_or_default();
     let mut prefs = old.clone();
-    let description = "Requires NGENUITY installed and its app closed.";
-    setting(ui, "Engine status", description, |ui| {
-        ui.add(eframe::egui::Label::new(&message).wrap())
-    });
-    start_stop(ui, &mut prefs, status, unavailable);
+    start_stop(ui, &mut prefs, status, unavailable, &message);
     controls(ui, &mut prefs, unavailable);
     reset(ui, &mut prefs, unavailable);
     routing(ui, &prefs, status, unavailable.is_none());
     #[cfg(windows)]
     if unavailable.is_none()
+        && !prefs.paused
         && !device.simulated
         && (prefs.surround == Some(true) || prefs.mic_active())
     {
@@ -72,29 +69,25 @@ fn engine_status(ui: &mut Ui, status: &Status, message: &str) {
     }
 }
 
-fn start_stop(ui: &mut Ui, prefs: &mut SoundPrefs, status: &Status, unavailable: Option<&str>) {
-    if prefs.active() {
-        let description = "Turn off surround and mic clean-up and clear bass and equaliser gains.";
-        if sound_row(ui, "Stop sound engine", description, unavailable, |ui| {
+fn start_stop(
+    ui: &mut Ui,
+    prefs: &mut SoundPrefs,
+    status: &Status,
+    unavailable: Option<&str>,
+    message: &str,
+) {
+    let running = prefs.active();
+    let reason = unavailable
+        .or((!running && status.state == State::InUse).then_some("Close NGENUITY first."));
+    let clicked = sound_row(ui, "Engine status", message, reason, |ui| {
+        if running {
             button(ui, "Stop").clicked()
-        }) {
-            prefs.surround = None;
-            prefs.bass = None;
-            prefs.eq = None;
-            prefs.mic_cleanup = None;
+        } else {
+            main_button(ui, "Start").clicked()
         }
-    } else {
-        let reason =
-            unavailable.or(matches!(status.state, State::InUse).then_some("Close NGENUITY first."));
-        if sound_row(
-            ui,
-            "Start sound engine",
-            "Turn on surround to start the engine.",
-            reason,
-            |ui| main_button(ui, "Start surround").clicked(),
-        ) {
-            prefs.surround = Some(true);
-        }
+    });
+    if clicked {
+        prefs.set_running(!running);
     }
 }
 
@@ -107,6 +100,7 @@ fn controls(ui: &mut Ui, prefs: &mut SoundPrefs, reason: Option<&str>) {
         eq: Some(eq),
         bass: Some(bass),
         mic_cleanup: Some(mut mic),
+        ..
     } = prefs.effective()
     else {
         return;
@@ -193,24 +187,18 @@ fn surround_rows(
 }
 
 fn room_row(ui: &mut Ui, prefs: &mut SoundPrefs, room: &mut Room, reason: Option<&str>) {
-    sound_row(
-        ui,
-        "Room",
-        "Choose the virtual listening room.",
-        reason,
-        |ui| {
-            if drop_down(
-                ui,
-                "Room",
-                room,
-                &Room::ALL.map(|value| (value, value.label())),
-            )
-            .changed()
-            {
-                prefs.room = Some(*room);
-            }
-        },
-    );
+    sound_row(ui, "Room", "", reason, |ui| {
+        if drop_down(
+            ui,
+            "Room",
+            room,
+            &Room::ALL.map(|value| (value, value.label())),
+        )
+        .changed()
+        {
+            prefs.room = Some(*room);
+        }
+    });
 }
 
 fn widths(ui: &mut Ui, prefs: &mut SoundPrefs, old: (f32, f32), reason: Option<&str>) {
@@ -245,12 +233,7 @@ fn equaliser(ui: &mut Ui, prefs: &mut SoundPrefs, eq: [f32; 10], reason: Option<
     } else {
         "Flat"
     };
-    setting(
-        ui,
-        "Engine equaliser",
-        "Shows whether any of the ten bands is adjusted.",
-        |ui| ui.label(status),
-    );
+    setting(ui, "Engine equaliser", "", |ui| ui.label(status));
     disclosure(ui, "Equaliser bands", |ui| {
         let mut gains = eq;
         for (band, value) in gains.iter_mut().enumerate() {
@@ -295,7 +278,7 @@ fn sound_row<R>(
     setting_row(
         ui,
         Row {
-            description: Some(text),
+            description: (!text.is_empty()).then_some(text),
             disabled_reason: reason,
             ..Row::new(title)
         },
@@ -304,7 +287,7 @@ fn sound_row<R>(
 }
 
 fn routing(ui: &mut Ui, prefs: &SoundPrefs, status: &Status, available: bool) {
-    if !available {
+    if !available || prefs.paused {
         return;
     }
     if prefs.active() {

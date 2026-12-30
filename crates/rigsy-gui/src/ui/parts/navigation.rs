@@ -1,5 +1,5 @@
 use eframe::egui;
-use egui::{pos2, vec2, Align2, FontId, Id, Key, Modifiers, Rect, Sense, Ui};
+use egui::{pos2, vec2, FontId, Id, Key, Modifiers, Rect, Sense, Ui};
 
 use super::{focus, state, State};
 use crate::ui::{icons::Icon, palette::Palette, typography as ty};
@@ -56,19 +56,38 @@ pub struct NavItem<'a> {
 }
 
 pub fn nav_entry(
-    ui: &mut Ui, selected: bool, name: &str, icon: Icon, status: &str, warning: bool,
+    ui: &mut Ui,
+    selected: bool,
+    name: &str,
+    icon: Icon,
+    status: &str,
+    warning: bool,
 ) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(
-        vec2(ui.available_width(), if status.is_empty() { 36.0 } else { 48.0 }),
+        vec2(
+            ui.available_width(),
+            if status.is_empty() { 36.0 } else { 48.0 },
+        ),
         Sense::click(),
     );
-    paint_entry(ui, &response, &NavItem { name, icon, status }, selected, warning);
+    paint_entry(
+        ui,
+        &response,
+        &NavItem { name, icon, status },
+        selected,
+        warning,
+    );
     if selected {
         let p = Palette::of(ui);
-        let mark = Rect::from_center_size(pos2(rect.left() + 3.5, rect.center().y), vec2(3.0, 16.0));
+        let mark =
+            Rect::from_center_size(pos2(rect.left() + 3.5, rect.center().y), vec2(3.0, 16.0));
         ui.painter().rect_filled(mark, 2, p.accent);
     }
-    response.on_hover_text(if status.is_empty() { name.into() } else { format!("{name}\n{status}") })
+    response.on_hover_text(if status.is_empty() {
+        name.into()
+    } else {
+        format!("{name}\n{status}")
+    })
 }
 
 pub fn nav_status(ui: &mut Ui, name: &str, icon: Icon, status: &str) {
@@ -77,7 +96,13 @@ pub fn nav_status(ui: &mut Ui, name: &str, icon: Icon, status: &str) {
     response.on_hover_text(format!("{name}\n{status}"));
 }
 
-fn paint_entry(ui: &Ui, response: &egui::Response, item: &NavItem<'_>, picked: bool, warning: bool) {
+fn paint_entry(
+    ui: &Ui,
+    response: &egui::Response,
+    item: &NavItem<'_>,
+    picked: bool,
+    warning: bool,
+) {
     let p = Palette::of(ui);
     let rect = response.rect;
     let fill = match (picked, state(response)) {
@@ -88,27 +113,51 @@ fn paint_entry(ui: &Ui, response: &egui::Response, item: &NavItem<'_>, picked: b
         _ => p.nav,
     };
     ui.painter().rect_filled(rect, 5, fill);
-    item.icon.paint(ui.painter(), pos2(rect.left() + 24.0, rect.center().y), p.ink);
+    item.icon.paint(
+        ui.painter(),
+        pos2(rect.left() + 24.0, rect.center().y),
+        p.ink,
+    );
     let x = rect.left() + 42.0;
     let painter = ui.painter().with_clip_rect(rect.shrink2(vec2(6.0, 0.0)));
     let stacked = !item.status.is_empty() && rect.height() > 36.0;
     let y = rect.center().y - if stacked { 9.0 } else { 0.0 };
-    let secondary = painter.layout_no_wrap(item.status.into(), FontId::proportional(ty::SECONDARY),
-        if warning { p.warn } else { p.ink_soft });
-    let right = if stacked || item.status.is_empty() { rect.right() } else { rect.right() - secondary.size().x - 16.0 };
-    let mut name = egui::text::LayoutJob::simple_singleline(item.name.into(), FontId::proportional(ty::BODY), p.ink);
+    let secondary = painter.layout_no_wrap(
+        item.status.into(),
+        FontId::proportional(ty::SECONDARY),
+        if warning { p.warn } else { p.ink_soft },
+    );
+    let right = if stacked || item.status.is_empty() {
+        rect.right()
+    } else {
+        rect.right() - secondary.size().x - 16.0
+    };
+    let mut name = egui::text::LayoutJob::simple_singleline(
+        item.name.into(),
+        FontId::proportional(ty::BODY),
+        p.ink,
+    );
     name.wrap = egui::text::TextWrapping::truncate_at_width((right - 6.0 - x).max(0.0));
     let name = painter.layout_job(name);
     painter.galley(pos2(x, y - name.size().y / 2.0), name, p.ink);
     let at = if stacked {
         pos2(x, rect.center().y + 9.0 - secondary.size().y / 2.0)
     } else {
-        pos2(rect.right() - secondary.size().x - 10.0, y - secondary.size().y / 2.0)
+        pos2(
+            rect.right() - secondary.size().x - 10.0,
+            y - secondary.size().y / 2.0,
+        )
     };
     painter.galley(at, secondary, p.ink_soft);
-    let role = if response.sense.senses_click() { egui::Role::Tab } else { egui::Role::Status };
-    response.widget_info(|| egui::WidgetInfo::selected(role, response.enabled(), picked, item.name));
-    ui.ctx().accesskit_node_builder(response.id, |node| node.set_description(item.status));
+    let role = if response.sense.senses_click() {
+        egui::Role::Tab
+    } else {
+        egui::Role::Status
+    };
+    response
+        .widget_info(|| egui::WidgetInfo::selected(role, response.enabled(), picked, item.name));
+    ui.ctx()
+        .accesskit_node_builder(response.id, |node| node.set_description(item.status));
     focus(ui, response);
 }
 

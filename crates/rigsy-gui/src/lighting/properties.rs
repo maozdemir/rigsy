@@ -2,7 +2,7 @@ use super::*;
 use rigsy_core::effects::Blend;
 
 use crate::ui::parts::{
-    device_controls::{colour_list, colour_well, number, wide_setting},
+    device_controls::{colour_list, colour_well, number},
     drop_down, Row,
 };
 
@@ -13,7 +13,7 @@ pub(super) fn show(
     layout: &Layout,
     brightness: &mut f32,
 ) {
-    setting(ui, "Effect", "Choose how the lights change.", |ui| {
+    setting(ui, "Effect", "", |ui| {
         let choices = Effect::NAMES.map(|name| (name, name));
         let mut effect = layer.effect.name();
         if drop_down(ui, "Lighting effect", &mut effect, &choices).changed() {
@@ -21,23 +21,13 @@ pub(super) fn show(
         }
     });
     colours(ui, s, &mut layer.effect, layout);
-    percentage(
-        ui,
-        "Brightness",
-        "Set the brightness of all lights.",
-        brightness,
-    );
+    percentage(ui, "Brightness", "", brightness);
     movement(ui, &mut layer.effect);
     if !matches!(layer.effect, Effect::Paint { .. }) && layout.leds.len() > 1 {
         scope(ui, s, layer, layout);
     }
     disclosure(ui, "Layer mixing", |ui| {
-        percentage(
-            ui,
-            "Strength",
-            "Set the brightness of this layer.",
-            &mut layer.opacity,
-        );
+        percentage(ui, "Strength", "", &mut layer.opacity);
         setting(
             ui,
             "Mix with below",
@@ -57,25 +47,20 @@ pub(super) fn show(
 fn colours(ui: &mut Ui, s: &mut LightUi, effect: &mut Effect, layout: &Layout) {
     match effect {
         Effect::Solid { color } => {
-            setting(ui, "Colour", "Choose the steady light colour.", |ui| {
-                colour_well(ui, color, "Colour")
-            });
+            setting(ui, "Colour", "", |ui| colour_well(ui, color, "Colour"));
         }
         Effect::Breathe { colors, .. }
         | Effect::Wave { colors, .. }
         | Effect::Gradient { colors, .. }
         | Effect::Ripple { colors, .. }
         | Effect::Twinkle { colors, .. } => {
-            wide_setting(
-                ui,
-                Row {
-                    description: Some("Choose the colours used by this effect."),
-                    ..Row::new("Colours")
-                },
-                |ui| {
-                    colour_list(ui, colors);
-                },
-            );
+            let controls = colors.len() as f32
+                + (if colors.len() < 8 { 1.0 } else { 0.0 })
+                + (if colors.len() > 1 { 1.0 } else { 0.0 });
+            let width = controls * 34.0 + (controls - 1.0) * ui.spacing().item_spacing.x;
+            crate::ui::parts::trailing_row(ui, Row::new("Colours"), width, |ui| {
+                colour_list(ui, colors);
+            });
         }
         Effect::Paint { leds } => brush(ui, s, leds, layout),
         Effect::Cycle { .. } => {}
@@ -102,12 +87,9 @@ fn brush(
         },
     );
     if !s.erase {
-        setting(
-            ui,
-            "Brush colour",
-            "Choose the colour to paint with.",
-            |ui| colour_well(ui, &mut s.brush, "Brush colour"),
-        );
+        setting(ui, "Brush colour", "", |ui| {
+            colour_well(ui, &mut s.brush, "Brush colour")
+        });
     }
     setting(
         ui,
@@ -127,7 +109,6 @@ fn clear_paint(ui: &mut Ui, leds: &mut std::collections::BTreeMap<String, Rgb>) 
     crate::ui::parts::setting_row(
         ui,
         Row {
-            description: Some("Remove the paint from every light."),
             disabled_reason: reason,
             ..Row::new("Clear paint")
         },
@@ -146,15 +127,7 @@ fn movement(ui: &mut Ui, effect: &mut Effect) {
         | Effect::Wave { speed, .. }
         | Effect::Ripple { speed, .. }
         | Effect::Twinkle { speed, .. } => {
-            slider(
-                ui,
-                "Speed",
-                "Set how fast the effect moves.",
-                speed,
-                0.0..=2.0,
-                0.01,
-                " per s",
-            );
+            slider(ui, "Speed", "", speed, 0.0..=2.0, 0.01, " per s");
         }
         _ => {}
     }
@@ -178,19 +151,9 @@ fn movement(ui: &mut Ui, effect: &mut Effect) {
 fn size_and_amount(ui: &mut Ui, effect: &mut Effect) {
     match effect {
         Effect::Wave { width, .. } | Effect::Ripple { width, .. } => {
-            slider(
-                ui,
-                "Width",
-                "Set the width of the moving light.",
-                width,
-                0.2..=3.0,
-                0.1,
-                "",
-            );
+            slider(ui, "Width", "", width, 0.2..=3.0, 0.1, "");
         }
-        Effect::Twinkle { density, .. } => {
-            percentage(ui, "Amount", "Set how many lights twinkle.", density)
-        }
+        Effect::Twinkle { density, .. } => percentage(ui, "Amount", "", density),
         _ => {}
     }
 }

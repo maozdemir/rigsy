@@ -1,4 +1,4 @@
-use eframe::egui::{Slider, Ui};
+use eframe::egui::Ui;
 use rigsy_core::{
     manager::{Device, Link, Status},
     profile::{DeviceConfig, LivePointer},
@@ -8,7 +8,7 @@ use rigsy_core::{
 use crate::ui::parts::{
     button,
     device_controls::{edit_on_release, name_control, notice, setting},
-    drop_down, section_heading, setting_row, Row, Severity,
+    drop_down, section_heading, setting_row, slider_rail, Row, Severity, SliderRail,
 };
 
 pub fn show(ui: &mut Ui, config: &mut DeviceConfig, d: &Device, status: &Status, profile: &str) {
@@ -77,7 +77,6 @@ fn update_dpi(
         .is_empty()
         .then_some("This mouse did not report its supported DPI values.");
     let row = Row {
-        description: Some("Set pointer sensitivity."),
         disabled_reason: asleep.or(unavailable),
         ..Row::new("DPI")
     };
@@ -171,8 +170,14 @@ fn dpi_slider(ui: &mut Ui, values: &[u16], dpi: u16) -> Option<u16> {
         return None;
     };
     edit_on_release(ui, "Live DPI", closest, |ui, index| {
-        ui.spacing_mut().slider_width = (ui.available_width() - 65.0).clamp(32.0, 180.0);
-        let response = ui.add(Slider::new(index, 0..=values.len() - 1).show_value(false));
+        let width = (ui.available_width() - 65.0).clamp(32.0, 180.0);
+        let response = slider_rail(
+            ui,
+            SliderRail::Horizontal(width),
+            index,
+            0..=values.len() - 1,
+            1.0,
+        );
         let held = response.is_pointer_button_down_on();
         let value = if held || response.changed() {
             values[*index]

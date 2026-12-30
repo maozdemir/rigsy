@@ -1,7 +1,6 @@
 use crate::ui::parts::{
-    button,
-    device_controls::{disclosure, notice, setting},
-    drop_down, section_heading, setting_row, Row, Severity,
+    button, device_controls::notice, drop_down, section_heading, setting_row, trailing_row, Row,
+    Severity, DROP_DOWN_WIDTH,
 };
 use eframe::egui::Ui;
 use rigsy_core::{
@@ -19,20 +18,17 @@ pub fn buttons(ui: &mut Ui, c: &mut DeviceConfig, macros: &[Macro]) -> Option<Bu
         let r = ui
             .push_id(mouse_button.label(), |ui| {
                 let binding = bindings.get_mut(mouse_button);
-                setting(
-                    ui,
-                    mouse_button.label(),
-                    "Choose what this mouse button does.",
-                    |ui| {
-                        binding_kind(ui, mouse_button, binding, macros);
-                    },
-                );
-                disclosure(ui, "Assignment details", |ui| {
-                    setting(
-                        ui,
-                        "Action",
-                        "Choose the action sent by this button.",
-                        |ui| binding_value(ui, binding, macros),
+                let width = 2.0 * DROP_DOWN_WIDTH + ui.spacing().item_spacing.x;
+                trailing_row(ui, Row::new(mouse_button.label()), width, |ui| {
+                    ui.with_layout(
+                        eframe::egui::Layout::right_to_left(eframe::egui::Align::Center)
+                            .with_main_wrap(true),
+                        |ui| {
+                            // The rightmost control selects the assignment. The value is
+                            // drawn beside it from the newly selected assignment.
+                            binding_kind(ui, mouse_button, binding, macros);
+                            binding_value(ui, binding, macros);
+                        },
                     );
                 });
             })
@@ -61,7 +57,6 @@ fn reset(ui: &mut Ui, bindings: &mut Buttons) {
     if setting_row(
         ui,
         Row {
-            description: Some("Restore every button to its default action."),
             disabled_reason,
             ..Row::new("Reset buttons")
         },
@@ -73,7 +68,7 @@ fn reset(ui: &mut Ui, bindings: &mut Buttons) {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
-    Click,
+    Click(Click),
     Key,
     Media,
     Macro,
@@ -84,7 +79,7 @@ enum Kind {
 fn binding_kind(ui: &mut Ui, button: Button, binding: &mut Binding, macros: &[Macro]) {
     use Kind::*;
     let mut kind = match binding {
-        Binding::Click(_) => Click,
+        Binding::Click(value) => Click(*value),
         Binding::Key(_) => Key,
         Binding::Media(_) => Media,
         Binding::Macro(_) => Macro,
@@ -93,21 +88,21 @@ fn binding_kind(ui: &mut Ui, button: Button, binding: &mut Binding, macros: &[Ma
     };
     let first = macros.iter().find(|m| m.problem().is_none());
     let mut choices = vec![
-        (Click, "Mouse click"),
         (Key, "Keyboard key"),
         (Media, "Media control"),
         (NextDpi, "Next DPI stage"),
     ];
+    choices.splice(
+        0..0,
+        rigsy_core::protocol::dart::Click::ALL.map(|click| (Click(click), click.label())),
+    );
     if button.takes_macro() && first.is_some() {
         choices.push((Macro, "Macro"));
     }
     choices.push((Disabled, "Disabled"));
     if drop_down(ui, button.label(), &mut kind, &choices).changed() {
         *binding = match kind {
-            Click => match button.default_binding() {
-                click @ Binding::Click(_) => click,
-                _ => Binding::Click(rigsy_core::protocol::dart::Click::Middle),
-            },
+            Click(click) => Binding::Click(click),
             Key => Binding::Key(0x3a),
             Media => Binding::Media(rigsy_core::protocol::dart::Media::PlayPause),
             Macro => Binding::Macro(
@@ -124,14 +119,6 @@ fn binding_kind(ui: &mut Ui, button: Button, binding: &mut Binding, macros: &[Ma
 
 fn binding_value(ui: &mut Ui, binding: &mut Binding, macros: &[Macro]) {
     match binding {
-        Binding::Click(click) => {
-            drop_down(
-                ui,
-                "Mouse click",
-                click,
-                &Click::ALL.map(|value| (value, value.label())),
-            );
-        }
         Binding::Media(media) => {
             drop_down(
                 ui,
@@ -158,12 +145,7 @@ fn binding_value(ui: &mut Ui, binding: &mut Binding, macros: &[Macro]) {
                 }
             }
         }
-        Binding::NextDpi => {
-            ui.label("Next DPI stage");
-        }
-        Binding::Disabled => {
-            ui.label("Disabled");
-        }
+        Binding::Click(_) | Binding::NextDpi | Binding::Disabled => {}
     }
 }
 

@@ -22,12 +22,10 @@ pub fn onboard(ui: &mut Ui, c: &mut DeviceConfig, d: &Device, st: &Status, saved
         d.save_onboard();
     }
     if saved {
-        notice(ui, Severity::Info, "Saved to the mouse.");
+        ui.weak("Saved to the mouse.");
     }
     if let Some(version) = &st.firmware {
-        setting(ui, "Firmware", "Version reported by the mouse.", |ui| {
-            ui.label(version)
-        });
+        setting(ui, "Firmware", "", |ui| ui.label(version));
     }
     save
 }
@@ -35,33 +33,18 @@ pub fn onboard(ui: &mut Ui, c: &mut DeviceConfig, d: &Device, st: &Status, saved
 fn stored_lighting(ui: &mut Ui, c: &mut DeviceConfig) {
     let mut light = c.onboard.unwrap_or_default();
     let before = light;
-    setting(
-        ui,
-        "Light effect",
-        "Choose the effect stored on the mouse.",
-        |ui| {
-            let choices = OnboardEffect::ALL.map(|effect| (effect, effect.label()));
-            drop_down(ui, "Stored light effect", &mut light.effect, &choices);
-        },
-    );
+    setting(ui, "Light effect", "", |ui| {
+        let choices = OnboardEffect::ALL.map(|effect| (effect, effect.label()));
+        drop_down(ui, "Stored light effect", &mut light.effect, &choices);
+    });
     if light.effect != OnboardEffect::Cycle {
-        setting(ui, "Colour", "Choose the stored light colour.", |ui| {
+        setting(ui, "Colour", "", |ui| {
             colour_well(ui, &mut light.color, "Stored light colour")
         });
     }
-    stored_percent(
-        ui,
-        "Brightness",
-        "Set how bright the stored effect is.",
-        &mut light.brightness,
-    );
+    stored_percent(ui, "Brightness", "", &mut light.brightness);
     if light.effect != OnboardEffect::Static {
-        stored_percent(
-            ui,
-            "Speed",
-            "Set how fast the stored effect changes.",
-            &mut light.speed,
-        );
+        stored_percent(ui, "Speed", "", &mut light.speed);
     }
     if light != before {
         c.onboard = Some(light);

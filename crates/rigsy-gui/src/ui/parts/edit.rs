@@ -52,7 +52,7 @@ impl RowEdit {
     {
         let id = ui.make_persistent_id(row.title);
         let mut next = value.clone();
-        setting_content(ui, row, None, |ui, row| {
+        setting_content(ui, row, |ui, row| {
             labelled_control(ui, row, |ui| control(ui, &mut next));
             self.track(ui, id, value, next, label)
         })
@@ -77,7 +77,11 @@ pub fn slider_value(
 }
 
 pub fn stepped_slider_value(
-    ui: &mut Ui, name: &str, value: i32, range: std::ops::RangeInclusive<i32>, step: i32,
+    ui: &mut Ui,
+    name: &str,
+    value: i32,
+    range: std::ops::RangeInclusive<i32>,
+    step: i32,
 ) -> Option<i32> {
     let id = ui.make_persistent_id(name);
     let draft = ui.data(|data| data.get_temp::<i32>(id));
@@ -92,22 +96,27 @@ pub fn stepped_slider_value(
     next
 }
 
-pub fn scope_slot(_: &mut Ui) {}
-
-pub fn page_width(available: f32) -> (f32, f32) {
-    let side = if available < 640.0 { 12.0 } else { 24.0 };
-    let width = (available - 2.0 * side).clamp(0.0, 1000.0);
-    (side, width)
-}
-
-pub fn named_combo(id: &str) -> egui::ComboBox<'_> {
-    use crate::ui::icons::Icon;
-    egui::ComboBox::from_id_salt(id).icon(|ui, rect, visuals, open| {
-        let icon = if open {
-            Icon::ChevronUp
-        } else {
-            Icon::ChevronDown
-        };
-        icon.paint(ui.painter(), rect.center(), visuals.fg_stroke.color);
-    })
+pub fn page_scroll(ui: &mut Ui, id: impl egui::AsIdSalt, body: impl FnOnce(&mut Ui)) {
+    ui.scope(|ui| {
+        ui.spacing_mut().scroll.floating = true;
+        egui::ScrollArea::vertical()
+            .id_salt(id)
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                let available = ui.available_width();
+                let side = if available < 640.0 { 16.0 } else { 24.0 };
+                let width = (available - 2.0 * side).clamp(0.0, 1000.0);
+                let inner = ui
+                    .max_rect()
+                    .shrink2(egui::vec2((available - width) / 2.0, 0.0));
+                let mut page = ui.new_child(egui::UiBuilder::new().max_rect(inner));
+                page.set_width(width);
+                // Keep nested scrolling lists on the normal solid scroll style.
+                page.spacing_mut().scroll.floating = false;
+                page.add_space(12.0);
+                body(&mut page);
+                page.add_space(16.0);
+                ui.advance_cursor_after_rect(page.min_rect());
+            });
+    });
 }

@@ -66,7 +66,7 @@ fn controls(ui: &mut Ui, step: &mut Step) {
             hold_ms,
             wait_ms,
         } => {
-            setting(ui, "Mouse click", "Choose which button to click.", |ui| {
+            setting(ui, "Mouse click", "", |ui| {
                 drop_down(
                     ui,
                     "Mouse click",
@@ -97,7 +97,7 @@ fn scroll(ui: &mut Ui, notches: &mut i8, wait_ms: &mut u32) {
         },
     );
     let count = f32::from(notches.unsigned_abs().max(1));
-    let count = setting(ui, "Scroll amount", "Set how far the wheel moves.", |ui| {
+    let count = setting(ui, "Scroll amount", "", |ui| {
         number(ui, "Scroll amount", count, 1.0..=20.0, 1.0, " notches")
     })
     .unwrap_or(count) as i8;

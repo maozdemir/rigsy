@@ -1,4 +1,4 @@
-use eframe::egui::{self, vec2, DragValue, Shape, Slider, Stroke, Ui};
+use eframe::egui::{self, vec2, DragValue, Shape, Stroke, Ui};
 use rigsy_core::protocol::headset::{curve_name, BANDS, CURVES, GAIN_MAX, GAIN_STEP};
 
 use super::*;
@@ -7,7 +7,7 @@ use crate::ui::{
     parts::{
         button,
         device_controls::{edit_on_release, name_control, wide_setting},
-        main_button,
+        main_button, slider_rail, SliderRail,
     },
 };
 
@@ -116,16 +116,14 @@ fn band(ui: &mut Ui, gain: &mut f32, name: &str, width: f32) -> (egui::Rect, boo
         egui::Layout::top_down(egui::Align::Center),
         |ui| {
             ui.label(name);
-            ui.spacing_mut().slider_width = 120.0;
             let (_, cell) = ui.allocate_space(vec2(width, 120.0));
             let rect = egui::Rect::from_center_size(cell.center(), vec2(24.0, 120.0));
-            let rail = ui.put(
-                rect,
-                Slider::new(gain, -GAIN_MAX..=GAIN_MAX)
-                    .step_by(f64::from(GAIN_STEP))
-                    .vertical()
-                    .trailing_fill(false)
-                    .show_value(false),
+            let rail = slider_rail(
+                ui,
+                SliderRail::Vertical(rect),
+                gain,
+                -GAIN_MAX..=GAIN_MAX,
+                f64::from(GAIN_STEP),
             );
             name_control(ui, &rail, &format!("{name} gain"));
             let field = ui.add_sized(
