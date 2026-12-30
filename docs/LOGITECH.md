@@ -77,3 +77,15 @@ The read-only probe is available as an example. Its feature listing uses
 `0001` and includes Root at index 0. The protocol reference is libratbag's
 `hidpp20.h`, `hidpp20.c`, `hidpp-generic.h`, `driver-hidpp20.c` and the G502
 `.device` entries.
+
+## Live changes tested on a G502 X LIGHTSPEED
+
+Through receiver `C547`, with the mouse in onboard mode (`8100` function 2
+returned 1) and G HUB closed:
+
+- `2201` set DPI: 1200 to 1250 was accepted, read back, and set back to 1200.
+- `8060` set interval: 2 ms to 1 ms was not taken. The mouse kept 2 ms.
+
+So DPI can be changed live in onboard mode, and the polling rate cannot. Rigsy
+shows the polling rate as read-only there and does not switch modes. Whether a
+live DPI survives switching the mouse off has not been tested.
