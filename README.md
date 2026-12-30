@@ -110,6 +110,18 @@ unknown publisher.
 Close NGENUITY before starting Rigsy: two programs driving one device will
 fight over it.
 
+#### Startup and the tray
+
+The installer ticks **Launch at startup** by default. Start Rigsy once after
+installation to apply the setting to your Windows account. For silent installs,
+pass `LAUNCHATSTARTUP=yes` or `LAUNCHATSTARTUP=no` to make an explicit choice.
+Without that property, an update keeps your choice and enables startup if you
+have never set it.
+
+The first time you press X, Rigsy asks whether to keep running in the tray or
+quit. To reopen the window, click the Rigsy tray icon. To exit, choose **Quit**
+from its menu. Change either setting under **General** on the **Profiles** page.
+
 ### From source
 
 You need a current stable Rust toolchain.
@@ -135,9 +147,10 @@ rigsy udev-rules | sudo tee /etc/udev/rules.d/70-rigsy.rules && sudo udevadm con
 ## Updates
 
 Rigsy checks the [latest release endpoint](https://api.github.com/repos/maozdemir/rigsy/releases/latest)
-on GitHub a few seconds after starting and every 24 hours while the window is
-open. The check sends the running Rigsy version in the user agent. In
-**Profiles**, turn off **Check for updates** to stop automatic checks, or use
+on GitHub a few seconds after starting and every 24 hours while Rigsy is
+running, including in the tray. When Rigsy is in the tray, an available update
+appears in the tray icon tooltip. The check sends the running Rigsy version in
+the user agent. In **Profiles**, turn off **Check for updates** to stop automatic checks, or use
 **Check now** to check by hand. Demo mode skips update checks.
 
 On Windows, Rigsy downloads and installs an update only after you click

@@ -64,6 +64,51 @@ jobs:
             -out rigsy.wixobj packaging/windows/rigsy.wxs
           & "$env:WIX\bin\light.exe" -nologo -ext WixUIExtension -spdb `
             -out "rigsy-$env:VERSION-x64.msi" rigsy.wixobj
+      - name: Check silent installer startup settings
+        shell: pwsh
+        run: |
+          $msi = (Resolve-Path "rigsy-$env:VERSION-x64.msi").Path
+          $machine = "HKLM:\SOFTWARE\Rigsy"
+          $run = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+          function Invoke-Msi($action, [string[]]$properties = @()) {
+            $arguments = @($action, "`"$msi`"", "/qn", "/norestart", "/l*v", "msi-startup.log") + $properties
+            $p = Start-Process msiexec -PassThru -ArgumentList $arguments
+            $p.WaitForExit()
+            if ($p.ExitCode) { Get-Content msi-startup.log -Tail 60; throw "msiexec $action failed: $($p.ExitCode)" }
+          }
+          function Assert-NoRunEntry {
+            if ($null -ne (Get-ItemPropertyValue $run Rigsy -ErrorAction SilentlyContinue)) {
+              throw "The installer created an HKCU Run entry"
+            }
+          }
+          foreach ($choice in @("", "yes", "no")) {
+            $properties = @()
+            if ($choice) { $properties += "LAUNCHATSTARTUP=$choice" }
+            Invoke-Msi "/i" $properties
+            try {
+              $metadata = Get-ItemProperty $machine -ErrorAction Stop
+              if (!$metadata.InstallDir -or $metadata.InstallDir.TrimEnd('\') -ne "$env:ProgramFiles\Rigsy") {
+                throw "Wrong Rigsy InstallDir"
+              }
+              if ($choice) {
+                if ($metadata.StartupChoice -ne $choice -or !$metadata.StartupChoiceStamp) {
+                  throw "Wrong startup choice or missing stamp for LAUNCHATSTARTUP=$choice"
+                }
+              } elseif ($null -ne $metadata.StartupChoice -or $null -ne $metadata.StartupChoiceStamp) {
+                throw "A silent install without a choice wrote startup preferences"
+              }
+              Assert-NoRunEntry
+              if ($choice -eq "no") {
+                if (!(Test-Path $run)) { New-Item $run | Out-Null }
+                $command = '"' + (Join-Path $metadata.InstallDir "rigsy-gui.exe") + '" --tray'
+                New-ItemProperty $run Rigsy -Value $command -PropertyType String -ErrorAction Stop | Out-Null
+              }
+            } finally {
+              Invoke-Msi "/x"
+            }
+            if (Test-Path $machine) { throw "Rigsy startup metadata remains after uninstall" }
+            Assert-NoRunEntry
+          }
       - name: Audit installer process launches
         shell: pwsh
         run: |

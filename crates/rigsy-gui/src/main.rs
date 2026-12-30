@@ -2,6 +2,7 @@
 
 mod audio;
 mod lighting;
+mod lifecycle;
 mod pictures;
 mod pointer;
 mod profiles;
@@ -10,14 +11,19 @@ mod stage;
 mod theme;
 mod updates;
 mod widgets;
+#[cfg(any(windows, test))]
+mod startup;
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+mod windows_ui;
+#[cfg(test)]
+mod lifecycle_tests;
 
 use std::{
     collections::BTreeSet,
     path::PathBuf,
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc, Mutex,
-    },
+    sync::{mpsc, Arc, Mutex},
     thread,
     time::{Duration, Instant},
 };
@@ -41,11 +47,6 @@ use profiles::{Action, ProfilesUi};
 use stage::Stage;
 use theme::*;
 
-const USAGE: &str = "Usage: rigsy-gui [--demo] [--config DIR]
-
-  --demo        Show simulated devices instead of real ones
-  --config DIR  Keep profiles and settings in DIR";
-
 fn main() -> anyhow::Result<()> {
     let result = run();
     // Started from the Start menu there is no console to show the reason in.
@@ -66,21 +67,15 @@ fn main() -> anyhow::Result<()> {
 }
 
 fn run() -> anyhow::Result<Option<(Verified, bool)>> {
-    let (mut demo, mut config) = (false, None);
-    let mut args = std::env::args_os().skip(1);
-    while let Some(a) = args.next() {
-        match a.to_str() {
-            Some("--demo") => demo = true,
-            Some("--config") => {
-                config = Some(PathBuf::from(args.next().ok_or_else(|| anyhow::anyhow!("--config needs a folder"))?))
-            }
-            Some("--help" | "-h") => {
-                println!("{USAGE}");
-                return Ok(None);
-            }
-            _ => anyhow::bail!("unknown option {}\n\n{USAGE}", a.to_string_lossy()),
-        }
-    }
+    let Some(launch) = lifecycle::Launch::parse(std::env::args_os().skip(1))? else { return Ok(None) };
+    #[cfg(windows)]
+    let (instance, start_hidden) = if launch.integrates() {
+        let Some(instance) = windows::Instance::claim()? else { return Ok(None) };
+        (Some(instance), launch.starts_in_tray())
+    } else {
+        (None, false)
+    };
+    let lifecycle::Launch { demo, config, .. } = launch;
     // Demo edits stay out of the real configuration unless asked for.
     let relaunch = config.is_none();
     let dir = Store::config_dir(config, demo)?;
@@ -100,7 +95,14 @@ fn run() -> anyhow::Result<Option<(Verified, bool)>> {
         options,
         Box::new(move |cc| {
             theme::install(&cc.egui_ctx);
-            Ok(Box::new(App::new(demo, dir, install_on_exit, &cc.egui_ctx)))
+            let app = App::new(
+                demo, dir, install_on_exit, &cc.egui_ctx,
+                #[cfg(windows)]
+                instance.map(|instance| windows::Desktop::new(instance, start_hidden, &cc.egui_ctx)),
+            );
+            #[cfg(windows)]
+            let app = windows::WindowApp::new(app);
+            Ok(Box::new(app))
         }),
     )
     .map_err(|e| anyhow::anyhow!("could not open a window: {e}"))?;
@@ -213,27 +215,41 @@ enum View {
 /// Lists running programs every few seconds, off the interface thread.
 struct Running {
     names: Arc<Mutex<Vec<String>>>,
-    wanted: Arc<AtomicBool>,
+    wanted: bool,
+    interest: mpsc::Sender<bool>,
 }
 
 impl Running {
     fn start() -> Self {
-        let r = Running { names: Arc::default(), wanted: Arc::default() };
-        let (names, wanted) = (r.names.clone(), r.wanted.clone());
+        let (interest, changes) = mpsc::channel();
+        let r = Running { names: Arc::default(), wanted: false, interest };
+        let names = r.names.clone();
         thread::spawn(move || {
             let watcher = Watcher;
-            // Ends when the app has dropped its half.
-            while Arc::strong_count(&wanted) > 1 {
-                if wanted.load(Ordering::Relaxed) {
-                    let now = watcher.running();
-                    *names.lock().unwrap() = now;
-                    thread::sleep(Duration::from_secs(2));
+            let mut wanted = false;
+            loop {
+                if wanted {
+                    let running = watcher.running();
+                    *names.lock().unwrap() = running;
+                    match changes.recv_timeout(Duration::from_secs(2)) {
+                        Ok(value) => wanted = value,
+                        Err(mpsc::RecvTimeoutError::Timeout) => {}
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    }
                 } else {
-                    thread::sleep(Duration::from_millis(250));
+                    let Ok(value) = changes.recv() else { break };
+                    wanted = value;
                 }
             }
         });
         r
+    }
+
+    fn watch(&mut self, wanted: bool) {
+        if self.wanted != wanted {
+            self.wanted = wanted;
+            let _ = self.interest.send(wanted);
+        }
     }
 }
 
@@ -260,6 +276,11 @@ struct App {
     light: LightUi,
     macro_ui: MacroUi,
     profiles_ui: ProfilesUi,
+    #[cfg(windows)]
+    desktop: Option<windows::Desktop>,
+    #[cfg(windows)]
+    profile_file: Option<profiles::FileDialog>,
+    stopping: bool,
     install_on_exit: Arc<Mutex<Option<Verified>>>,
     running: Running,
     save_wait: Option<(String, u32)>,

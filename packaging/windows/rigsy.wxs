@@ -16,13 +16,51 @@
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/maozdemir/rigsy" />
     <Property Id="WIXUI_INSTALLDIR" Value="INSTALLDIR" />
     <Property Id="RIGSY_RELAUNCH" Secure="yes" />
+    <Property Id="LAUNCHATSTARTUP" Secure="yes" />
+    <Property Id="RIGSY_STARTUP_CHECKED" Value="yes" />
+    <Condition Message="LAUNCHATSTARTUP must be yes or no.">
+      NOT LAUNCHATSTARTUP OR LAUNCHATSTARTUP = "yes" OR LAUNCHATSTARTUP = "no" OR REMOVE
+    </Condition>
+
+    <!-- AppSearch runs before the old product is removed during a major upgrade. -->
+    <Property Id="RIGSY_PREVIOUS_STARTUP" Secure="yes">
+      <RegistrySearch Id="PreviousStartup" Root="HKLM" Key="Software\Rigsy"
+                      Name="StartupChoice" Type="raw" Win64="yes" />
+    </Property>
+    <Property Id="RIGSY_PREVIOUS_STARTUP_STAMP" Secure="yes">
+      <RegistrySearch Id="PreviousStartupStamp" Root="HKLM" Key="Software\Rigsy"
+                      Name="StartupChoiceStamp" Type="raw" Win64="yes" />
+    </Property>
+    <SetProperty Id="RIGSY_STARTUP_CHOICE" Action="RecordStartup" Value="[LAUNCHATSTARTUP]"
+                 Before="CostFinalize" Sequence="execute">LAUNCHATSTARTUP</SetProperty>
+    <SetProperty Id="RIGSY_STARTUP_STAMP" Action="StampStartup" Value="[Date] [Time] [ProductCode]"
+                 Before="CostFinalize" Sequence="execute">LAUNCHATSTARTUP</SetProperty>
+    <SetProperty Id="RIGSY_STARTUP_CHOICE" Action="KeepStartup" Value="[RIGSY_PREVIOUS_STARTUP]"
+                 Before="CostFinalize" Sequence="execute">
+      NOT LAUNCHATSTARTUP AND RIGSY_PREVIOUS_STARTUP_STAMP
+      AND (RIGSY_PREVIOUS_STARTUP = "yes" OR RIGSY_PREVIOUS_STARTUP = "no")
+    </SetProperty>
+    <SetProperty Id="RIGSY_STARTUP_STAMP" Action="KeepStartupStamp" Value="[RIGSY_PREVIOUS_STARTUP_STAMP]"
+                 Before="CostFinalize" Sequence="execute">
+      NOT LAUNCHATSTARTUP AND RIGSY_PREVIOUS_STARTUP_STAMP
+      AND (RIGSY_PREVIOUS_STARTUP = "yes" OR RIGSY_PREVIOUS_STARTUP = "no")
+    </SetProperty>
 
     <!-- Run in the installing user's context, after the transaction commits. -->
     <CustomAction Id="RelaunchRigsy" FileKey="AppExe" ExeCommand=""
                   Execute="immediate" Impersonate="yes" Return="asyncNoWait" />
+    <!-- Remove the app-owned Run value in the uninstall context after commit.
+         Other users (including the original user if different credentials were
+         supplied) are outside this context. Their dead Run entries are harmless. -->
+    <CustomAction Id="RemoveStartupRun" Directory="System64Folder"
+                  ExeCommand='&quot;[System64Folder]reg.exe&quot; delete &quot;HKCU\Software\Microsoft\Windows\CurrentVersion\Run&quot; /v Rigsy /f'
+                  Execute="immediate" Impersonate="yes" Return="ignore" />
     <InstallExecuteSequence>
       <Custom Action="RelaunchRigsy" After="InstallFinalize">
         RIGSY_RELAUNCH = "1" AND NOT REMOVE
+      </Custom>
+      <Custom Action="RemoveStartupRun" After="RelaunchRigsy">
+        REMOVE ~= "ALL" AND NOT UPGRADINGPRODUCTCODE
       </Custom>
     </InstallExecuteSequence>
 
@@ -45,18 +83,68 @@
             <File Id="Licence" Name="LICENSE.txt" Source="LICENSE" KeyPath="yes" />
             <File Id="FontLicence" Name="FONT-LICENSE.txt" Source="crates/rigsy-gui/assets/fonts/OFL.txt" />
           </Component>
+          <Component Id="InstallLocation" Guid="F79513AF-A056-4BD2-A48B-F71C924067A8" Win64="yes">
+            <RegistryKey Root="HKLM" Key="Software\Rigsy" ForceDeleteOnUninstall="yes">
+              <RegistryValue Name="InstallDir" Type="string" Value="[INSTALLDIR]" KeyPath="yes" />
+            </RegistryKey>
+          </Component>
+          <Component Id="StartupChoice" Guid="4C27036E-5376-408E-AC36-34C54D3048FB" Win64="yes">
+            <Condition>RIGSY_STARTUP_CHOICE AND RIGSY_STARTUP_STAMP</Condition>
+            <RegistryValue Root="HKLM" Key="Software\Rigsy" Name="StartupChoice"
+                           Type="string" Value="[RIGSY_STARTUP_CHOICE]" KeyPath="yes" />
+            <RegistryValue Root="HKLM" Key="Software\Rigsy" Name="StartupChoiceStamp"
+                           Type="string" Value="[RIGSY_STARTUP_STAMP]" />
+          </Component>
         </Directory>
       </Directory>
       <Directory Id="ProgramMenuFolder" />
+      <Directory Id="System64Folder" />
     </Directory>
 
     <Feature Id="Main" Title="Rigsy" Level="1">
       <ComponentRef Id="App" />
       <ComponentRef Id="Cli" />
       <ComponentRef Id="Notices" />
+      <ComponentRef Id="InstallLocation" />
+      <ComponentRef Id="StartupChoice" />
     </Feature>
 
     <UIRef Id="WixUI_InstallDir" />
+    <UI>
+      <Dialog Id="RigsyStartupDlg" Width="370" Height="270" Title="[ProductName] Setup">
+        <Control Id="Banner" Type="Bitmap" X="0" Y="0" Width="370" Height="44"
+                 TabSkip="yes" Text="WixUI_Bmp_Banner" />
+        <Control Id="Title" Type="Text" X="15" Y="6" Width="340" Height="15"
+                 Transparent="yes" NoPrefix="yes" Text="{\WixUI_Font_Title}Launch at startup" />
+        <Control Id="BannerLine" Type="Line" X="0" Y="44" Width="370" Height="0" />
+        <Control Id="Startup" Type="CheckBox" X="25" Y="65" Width="320" Height="17"
+                 Property="RIGSY_STARTUP_CHECKED" CheckBoxValue="yes" Text="Launch at startup" />
+        <Control Id="Description" Type="Text" X="25" Y="87" Width="320" Height="32"
+                 Text="Start Rigsy in the tray when you sign in. You can change this in Settings." />
+        <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
+        <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="!(loc.WixUIBack)" />
+        <Control Id="Next" Type="PushButton" X="236" Y="243" Width="56" Height="17"
+                 Default="yes" Text="!(loc.WixUINext)" />
+        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17"
+                 Cancel="yes" Text="!(loc.WixUICancel)" />
+      </Dialog>
+      <!-- Keep the stock folder validation and give this navigation the highest order. -->
+      <Publish Dialog="InstallDirDlg" Control="Next" Event="NewDialog" Value="RigsyStartupDlg" Order="20">
+        UILevel = 5 AND (WIXUI_DONTVALIDATEPATH OR WIXUI_INSTALLDIR_VALID = "1")
+      </Publish>
+      <Publish Dialog="RigsyStartupDlg" Control="Back" Event="NewDialog" Value="InstallDirDlg">1</Publish>
+      <Publish Dialog="RigsyStartupDlg" Control="Next" Property="LAUNCHATSTARTUP" Value="yes" Order="1">
+        RIGSY_STARTUP_CHECKED
+      </Publish>
+      <Publish Dialog="RigsyStartupDlg" Control="Next" Property="LAUNCHATSTARTUP" Value="no" Order="2">
+        NOT RIGSY_STARTUP_CHECKED
+      </Publish>
+      <Publish Dialog="RigsyStartupDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg" Order="3">1</Publish>
+      <Publish Dialog="RigsyStartupDlg" Control="Cancel" Event="SpawnDialog" Value="CancelDlg">1</Publish>
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="RigsyStartupDlg" Order="20">
+        UILevel = 5 AND NOT Installed AND NOT PATCH
+      </Publish>
+    </UI>
     <WixVariable Id="WixUILicenseRtf" Value="packaging/windows/license.rtf" />
   </Product>
 </Wix>
