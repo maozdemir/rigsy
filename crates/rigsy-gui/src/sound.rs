@@ -328,3 +328,12 @@ fn settings_button(ui: &mut Ui) {
         notice(ui, Severity::Error, "Can't open Windows sound settings.");
     }
 }
+#[test]
+fn opening_sound_controls_preserves_off_step_gains() {
+    let ctx = eframe::egui::Context::default();
+    let mut prefs = SoundPrefs { bass: Some(1.3), eq: Some([1.3; 10]), ..Default::default() };
+    let original = prefs.clone();
+    ctx.run_ui(eframe::egui::RawInput::default(), |ui| controls(ui, &mut prefs, None))
+        .textures_delta.clear();
+    assert_eq!(prefs, original);
+}

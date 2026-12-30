@@ -53,22 +53,18 @@ fn quick_monitor(
     st: &Status,
 ) {
     let mut prefs = config.headset.clone().unwrap_or_default();
-    let old = prefs.sidetone;
-    let edit = |ui: &mut Ui, setting: &mut Option<bool>| {
-        let mut on = setting.or(st.sidetone).unwrap_or(false);
-        if switch(ui, "Mic monitoring", &mut on).changed() {
-            *setting = Some(on);
-        }
-    };
-    rows.edit(
+    let shown = prefs.sidetone.or(st.sidetone).unwrap_or(false);
+    let mut on = shown;
+    rows.edit_with_undo(
         edits,
         Row::new("Mic monitoring"),
-        &mut prefs.sidetone,
-        edit,
-        |setting| on_off(&setting.or(st.sidetone).unwrap_or(false)),
+        &mut on,
+        |ui, value| { switch(ui, "Mic monitoring", value); },
+        on_off,
     );
-    if prefs.sidetone != old {
-        config.headset = (prefs != Default::default()).then_some(prefs);
+    if on != shown {
+        prefs.sidetone = Some(on);
+        config.headset = Some(prefs);
     }
 }
 
@@ -95,7 +91,7 @@ fn quick_mute(
     };
     if writable {
         let mut next = muted;
-        rows.edit(
+        rows.edit_with_undo(
             edits,
             row,
             &mut next,
@@ -124,7 +120,7 @@ fn quick_sound_engine(
         _ => None,
     };
     let old = prefs.clone();
-    rows.edit(
+    rows.edit_with_undo(
         edits,
         Row {
             disabled_reason: reason,

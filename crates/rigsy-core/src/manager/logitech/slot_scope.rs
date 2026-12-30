@@ -48,4 +48,8 @@ impl Scope {
             let _ = done.send(());
         }
     }
+
+    pub fn restoring(&self) -> bool {
+        !self.restore.is_empty()
+    }
 }

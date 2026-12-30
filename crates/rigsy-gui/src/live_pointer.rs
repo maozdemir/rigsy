@@ -236,3 +236,13 @@ fn dpi_slider(ui: &mut Ui, values: &[u16], dpi: u16) -> Option<u16> {
 fn rate_label(ms: u8) -> String {
     format!("{} Hz ({} ms)", 1000 / u16::from(ms.max(1)), ms)
 }
+
+#[test]
+fn opening_live_pointer_preserves_an_off_step_dpi() {
+    let ctx = eframe::egui::Context::default();
+    let mut changed = None;
+    ctx.run_ui(eframe::egui::RawInput::default(), |ui| {
+        changed = dpi_slider(ui, &[1200, 1250], 1234);
+    }).textures_delta.clear();
+    assert_eq!(changed, None);
+}

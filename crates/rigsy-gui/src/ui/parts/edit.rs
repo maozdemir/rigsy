@@ -84,14 +84,17 @@ pub fn stepped_slider_value(
     step: i32,
 ) -> Option<i32> {
     let id = ui.make_persistent_id(name);
-    let draft = ui.data(|data| data.get_temp::<i32>(id));
+    let frame = ui.ctx().cumulative_frame_nr();
+    let draft = ui.data(|data| data.get_temp::<(u64, i32, i32)>(id))
+        .filter(|(last, saved, _)| frame <= last + 1 && *saved == value)
+        .map(|(_, _, draft)| draft);
     let mut edit = SliderValue::from_draft(draft);
     let next = slider_step(ui, name, value, range, &mut edit, step);
     ui.data_mut(|data| match edit.draft() {
         Some(draft) => {
-            data.insert_temp(id, draft);
+            data.insert_temp(id, (frame, value, draft));
         }
-        None => data.remove::<i32>(id),
+        None => data.remove::<(u64, i32, i32)>(id),
     });
     next
 }

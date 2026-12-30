@@ -4,6 +4,7 @@ use super::*;
 mod tests;
 
 const RETRY: Duration = Duration::from_millis(1500);
+const RESTORE_RETRY: Duration = Duration::from_millis(150);
 const MISSES_BEFORE_SLEEP: u8 = 3;
 
 pub(super) struct Slot {
@@ -149,6 +150,7 @@ impl Slot {
         let device = device.clone();
         self.waiting.extend(rx.try_iter());
         if !self.ready() {
+            self.scope.finish();
             // Nothing can be put back on a mouse that is off, so quitting need not wait.
             self.waiting.retain(|cmd| match cmd {
                 Cmd::Restore(done) => {
@@ -161,8 +163,18 @@ impl Slot {
         }
         let mut status = device.status();
         if self.misses != 0 {
-            if now >= self.retry_at {
+            let retry_margin = if self.scope.restoring()
+                || self.waiting.iter().any(|cmd| matches!(cmd, Cmd::Restore(_)))
+            {
+                RETRY - RESTORE_RETRY
+            } else {
+                Duration::ZERO
+            };
+            if now + retry_margin >= self.retry_at {
                 self.refresh(io, now, &mut status, device.model.has_live_pointer(), true);
+                if status.link == Link::Asleep {
+                    self.scope.finish();
+                }
                 *device.status.write().unwrap() = status;
             }
             return;
@@ -219,7 +231,11 @@ impl Slot {
             self.refresh(io, now, &mut status, false, false);
         }
         self.scope.confirm(desired, &status);
-        self.scope.finish();
+        if status.link == Link::Asleep
+            || (self.misses == 0 && self.pending == LivePointer::default())
+        {
+            self.scope.finish();
+        }
         *device.status.write().unwrap() = status;
     }
 

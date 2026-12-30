@@ -55,6 +55,9 @@ impl App {
             redo: Vec::new(),
             changed_at: None,
             problem: None,
+            rejected_edit: None,
+            save_errors: BTreeMap::new(),
+            settings_save_error: None,
             notice: (!problems.is_empty()).then(|| (problems.join("\n"), true, Instant::now())),
             view: View::Home,
             open_page: None,
@@ -86,7 +89,7 @@ impl App {
         self.updates = None;
         self.commit();
         // An app's settings never stay behind on the devices.
-        self.sound.restore(&self.saved, Duration::from_millis(750));
+        self.sound.request_stop();
         self.manager.shutdown();
         self.sound.stop();
     }
@@ -100,6 +103,7 @@ impl App {
         match self.list[self.current].validate() {
             Ok(()) => {
                 self.problem = None;
+                self.rejected_edit = None;
                 self.app_scope.profile_changed(&self.list[self.current]);
                 self.update_scope();
             }
@@ -111,18 +115,29 @@ impl App {
     pub(super) fn commit(&mut self) {
         self.changed_at = None;
         let now = self.list[self.current].clone();
-        if now == self.saved || self.problem.is_some() {
+        if self.problem.is_some() || (now == self.saved && !self.save_errors.contains_key(&now.name)) {
             return;
         }
-        match self.store.save(&now) {
-            Ok(()) => {
-                self.undo.push(std::mem::replace(&mut self.saved, now));
-                if self.undo.len() > 100 {
-                    self.undo.remove(0);
-                }
-                self.redo.clear();
+        if self.save_profile_at(self.current) && now != self.saved {
+            self.undo.push(std::mem::replace(&mut self.saved, now));
+            if self.undo.len() > 100 {
+                self.undo.remove(0);
             }
-            Err(e) => self.say(format!("Not saved. {e}"), true),
+            self.redo.clear();
+        }
+    }
+
+    pub(super) fn save_profile_at(&mut self, index: usize) -> bool {
+        let profile = &self.list[index];
+        match self.store.save(profile) {
+            Ok(()) => {
+                self.save_errors.remove(&profile.name);
+                true
+            }
+            Err(error) => {
+                self.save_errors.insert(profile.name.clone(), error.to_string());
+                false
+            }
         }
     }
 
@@ -139,9 +154,7 @@ impl App {
         to.push(std::mem::replace(&mut self.saved, p.clone()));
         self.list[self.current] = p;
         self.push();
-        if let Err(e) = self.store.save(&self.saved) {
-            self.say(format!("Not saved. {e}"), true);
-        }
+        self.save_profile_at(self.current);
     }
 
     pub(super) fn switch(&mut self, to: usize) {
@@ -173,9 +186,7 @@ impl App {
         if self.settings_problem.is_some() {
             return;
         }
-        if let Err(e) = self.store.save_settings(&self.settings) {
-            self.say(format!("Settings not saved. {e}"), true);
-        }
+        self.settings_save_error = self.store.save_settings(&self.settings).err().map(|e| e.to_string());
     }
 
     pub(super) fn follow(&mut self) {
@@ -231,6 +242,7 @@ impl App {
         match self.store.rename(&mut self.list[i], &to) {
             Ok(()) => {
                 let new = self.list[i].name.clone();
+                self.save_errors.remove(&old);
                 if i == self.current {
                     // Undoing past a rename would bring the old file back.
                     self.saved = self.list[i].clone();
@@ -254,6 +266,7 @@ impl App {
         match self.store.delete(&self.list[i].name) {
             Ok(()) => {
                 let gone = self.list.remove(i);
+                self.save_errors.remove(&gone.name);
                 if i < self.current {
                     self.current -= 1;
                 } else if i == self.current {

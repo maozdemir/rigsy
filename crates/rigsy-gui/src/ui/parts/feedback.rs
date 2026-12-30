@@ -204,11 +204,38 @@ impl QuickControls<'_> {
     ) where
         T: Clone + PartialEq + Send + Sync + 'static,
     {
+        self.edit_inner(edits, row, value, control, label, false);
+    }
+
+    pub fn edit_with_undo<T>(
+        &mut self,
+        edits: &mut super::RowEdit,
+        row: Row<'_>,
+        value: &mut T,
+        control: impl FnOnce(&mut Ui, &mut T),
+        label: impl FnOnce(&T) -> String,
+    ) where
+        T: Clone + PartialEq + Send + Sync + 'static,
+    {
+        self.edit_inner(edits, row, value, control, label, true);
+    }
+
+    fn edit_inner<T>(
+        &mut self,
+        edits: &mut super::RowEdit,
+        row: Row<'_>,
+        value: &mut T,
+        control: impl FnOnce(&mut Ui, &mut T),
+        label: impl FnOnce(&T) -> String,
+        undo_in_app: bool,
+    ) where
+        T: Clone + PartialEq + Send + Sync + 'static,
+    {
         let id = self.ui.make_persistent_id(row.title);
         let mut next = value.clone();
         self.own_value(&row, |ui| {
             labelled_control(ui, &row, |ui| control(ui, &mut next));
-            *value = if super::editing_app(ui) {
+            *value = if !undo_in_app && super::editing_app(ui) {
                 // Profile history restores both the value and its inheritance.
                 next
             } else {

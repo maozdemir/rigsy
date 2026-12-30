@@ -259,6 +259,7 @@ fn display(setting: Setting, value: Option<&SettingValue>) -> String {
         (LivePollRate, SettingValue::Integer(ms)) if *ms > 0 => format!("{} Hz", 1000 / ms),
         (LiveDpi, SettingValue::Integer(dpi)) => format!("{dpi} DPI"),
         (Brightness, SettingValue::Float(brightness)) => format!("{:.0}%", brightness * 100.0),
+        (Lighting, SettingValue::Table(state)) if state.get("off").and_then(SettingValue::as_bool) == Some(true) => "Off".into(),
         (Lighting, SettingValue::Array(layers)) if layers.is_empty() => "Off".into(),
         (Lighting, SettingValue::Array(layers)) => layers
             .iter()

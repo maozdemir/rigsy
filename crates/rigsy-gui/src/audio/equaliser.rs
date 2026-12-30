@@ -130,6 +130,7 @@ fn band(ui: &mut Ui, gain: &mut f32, name: &str, width: f32) -> (egui::Rect, boo
                 [width.min(58.0), 28.0],
                 DragValue::new(gain)
                     .range(-GAIN_MAX..=GAIN_MAX)
+                    .clamp_existing_to_range(false)
                     .speed(0.1)
                     .fixed_decimals(1)
                     .update_while_editing(false),
@@ -146,4 +147,13 @@ fn band(ui: &mut Ui, gain: &mut f32, name: &str, width: f32) -> (egui::Rect, boo
         },
     )
     .inner
+}
+#[test]
+fn opening_headset_equaliser_preserves_off_step_gains() {
+    let ctx = egui::Context::default();
+    let mut changed = None;
+    ctx.run_ui(egui::RawInput::default(), |ui| {
+        changed = edit_on_release(ui, "Equaliser gains", [1.3; 10], bands);
+    }).textures_delta.clear();
+    assert_eq!(changed, None);
 }

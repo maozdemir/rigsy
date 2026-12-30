@@ -132,6 +132,7 @@ fn stage_dpi(ui: &mut Ui, saved: u16, name: &str) -> Option<u16> {
         let field = ui.add(
             DragValue::new(value)
                 .range(bounds)
+                .clamp_existing_to_range(false)
                 .speed(f64::from(DPI_STEP))
                 .max_decimals(0)
                 .update_while_editing(false),
@@ -178,4 +179,13 @@ fn polling(ui: &mut Ui, pointer: &mut Pointer, wireless: bool) {
             pointer.low_battery_warning = value as u8;
         }
     }
+}
+#[test]
+fn opening_pointer_preserves_an_off_step_dpi() {
+    let ctx = eframe::egui::Context::default();
+    let mut result = None;
+    ctx.run_ui(eframe::egui::RawInput::default(), |ui| {
+        result = stage_dpi(ui, 1234, "Stage 1");
+    }).textures_delta.clear();
+    assert_eq!(result, None);
 }

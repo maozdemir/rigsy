@@ -11,14 +11,12 @@ pub(crate) fn run(mut m: Manager, store: &Store, follow: bool, demo: bool) -> Re
         ctrlc::set_handler(move || signal.store(true, Ordering::Release))?;
         flag.as_ref()
     };
-    let sound = Engine::start(demo);
+    let mut sound = Engine::start(demo);
     let mut selected = Profile::default();
     let result = run_profiles(&m, store, follow, &sound, stop, &mut selected);
     thread::scope(|scope| {
         scope.spawn(move || m.shutdown());
-        sound.restore(&selected, Duration::from_millis(750));
-        sound.request_stop();
-        drop(sound);
+        sound.stop();
     });
     #[cfg(windows)]
     console::finish();

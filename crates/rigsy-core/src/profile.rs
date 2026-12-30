@@ -264,4 +264,4 @@ fn slug(name: &str) -> String {
 
 mod preservation;
 mod store;
-pub use store::{read_profile, save_profile, write, Store, StoreError};
+pub use store::{export_profile, read_profile, save_profile, write, Store, StoreError};

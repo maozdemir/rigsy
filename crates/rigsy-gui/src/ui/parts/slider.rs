@@ -73,6 +73,7 @@ pub(super) fn slider_step(
                 [FIELD, SLIDER_HEIGHT],
                 egui::DragValue::new(&mut candidate)
                     .range(bounds.clone())
+                    .clamp_existing_to_range(false)
                     .speed(f64::from(step))
                     .update_while_editing(false),
             );
@@ -82,7 +83,13 @@ pub(super) fn slider_step(
             focus(ui, &rail);
             focus(ui, &field);
             let held = rail.is_pointer_button_down_on() || field.dragged();
-            edit.update(saved, candidate, held, &bounds)
+            let released = ui.input(|input| input.pointer.primary_released());
+            if ui.is_enabled() && (held || rail.changed() || field.changed() || (released && edit.draft.is_some())) {
+                edit.update(saved, candidate, held, &bounds)
+            } else {
+                edit.draft = None;
+                None
+            }
         },
     )
     .inner
@@ -140,6 +147,7 @@ pub(super) fn native_rail<T: egui::emath::Numeric>(
             widget.fg_stroke = Stroke::NONE;
         }
         let slider = egui::Slider::new(candidate, bounds)
+            .clamping(egui::SliderClamping::Edits)
             .trailing_fill(false)
             .step_by(step)
             .show_value(false)

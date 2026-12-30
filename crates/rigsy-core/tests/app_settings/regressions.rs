@@ -1,6 +1,29 @@
 use super::*;
 
 #[test]
+fn unrelated_app_edit_keeps_the_sound_engine_paused() {
+    let (mut profile, game) = profile_with_app();
+    let id = rigsy_core::engine::DEVICE;
+    profile.devices.entry(id.into()).or_default().sound = Some(profile::SoundPrefs {
+        paused: true,
+        surround: Some(true),
+        bass: Some(1.0),
+        ..Default::default()
+    });
+    let mut edited = apps::effective(&profile, &game).unwrap();
+    edited.devices.get_mut(id).unwrap().sound.as_mut().unwrap().bass = Some(1.3);
+    apps::set_for_settings(&mut profile, &game, &edited, &[(id, Setting::Bass)]).unwrap();
+    for scope in [&Scope::Everywhere, &game] {
+        let resolved = apps::effective(&profile, scope).unwrap();
+        let sound = resolved.devices[id].sound.as_ref().unwrap();
+        assert!(sound.paused);
+        assert!(!sound.for_engine().active());
+    }
+    assert!(!apps::is_own(&profile, &game, id, Setting::SoundEngine));
+    assert_eq!(profile.devices[id].sound.as_ref().unwrap().bass, Some(1.0));
+}
+
+#[test]
 fn deleting_an_inherited_macro_only_hides_it_in_that_app() {
     let (mut profile, scope) = profile_with_app();
     let item = rigsy_core::protocol::dart::Macro {

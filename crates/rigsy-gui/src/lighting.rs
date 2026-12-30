@@ -162,6 +162,7 @@ fn stored_effect(ui: &mut Ui) -> Option<Lighting> {
 pub fn headline(c: &DeviceConfig) -> String {
     match &c.lighting {
         None => "Showing the device's stored effect".into(),
+        Some(l) if l.off => "Lights off".into(),
         Some(l) => match l.layers.iter().rev().find(|x| x.enabled) {
             None => "Lights off".into(),
             Some(_) if l.layers.len() > 1 => format!("{} layers", l.layers.len()),

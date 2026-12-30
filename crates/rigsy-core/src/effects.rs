@@ -167,6 +167,8 @@ impl Layer {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Lighting {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub off: bool,
     #[serde(default = "one")]
     pub brightness: f32,
     /// Bottom layer first.
@@ -176,21 +178,24 @@ pub struct Lighting {
 
 impl Default for Lighting {
     fn default() -> Self {
-        Lighting { brightness: 1.0, layers: Vec::new() }
+        Lighting { off: false, brightness: 1.0, layers: Vec::new() }
     }
 }
 
 impl Lighting {
     pub fn single(effect: Effect) -> Self {
-        Lighting { brightness: 1.0, layers: vec![Layer::new(effect)] }
+        Lighting { layers: vec![Layer::new(effect)], ..Self::default() }
     }
 
     pub fn is_animated(&self) -> bool {
-        self.layers.iter().any(|l| l.enabled && l.effect.is_animated())
+        !self.off && self.layers.iter().any(|l| l.enabled && l.effect.is_animated())
     }
 
     /// One colour per LED, in layout order.
     pub fn render(&self, layout: &Layout, t: f32) -> Vec<Rgb> {
+        if self.off {
+            return vec![Rgb::BLACK; layout.leds.len()];
+        }
         layout
             .leds
             .iter()

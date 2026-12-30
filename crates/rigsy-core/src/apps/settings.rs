@@ -119,6 +119,14 @@ pub(super) fn snapshot(config: Option<&DeviceConfig>) -> Table {
         }
         let value = match key {
             "@device" => plain.is_empty().then_some(Value::Boolean(true)),
+            "lighting.layers" if config.lighting.as_ref().is_some_and(|lights| lights.off) => {
+                // Keep the power state with the layers so one app reset restores both.
+                let lighting = plain.get("lighting").unwrap();
+                Some(Value::Table([
+                    ("layers".into(), lighting.get("layers").unwrap().clone()),
+                    ("off".into(), Value::Boolean(true)),
+                ].into_iter().collect()))
+            }
             "pointer.dpi" => config.pointer.as_ref().map(|p| {
                 Value::try_from(Dpi {
                     active_stage: p.active_stage,
@@ -223,6 +231,18 @@ pub(super) fn overlay(
     }
     for (key, value) in values {
         match key.as_str() {
+            "lighting.layers" => {
+                let lighting = section(&mut plain, "lighting");
+                if let Value::Table(mut state) = value {
+                    let layers = state.remove("layers").ok_or("Lighting state needs layers.")?;
+                    lighting.insert("layers".into(), layers);
+                    if let Some(off) = state.remove("off") {
+                        lighting.insert("off".into(), off);
+                    }
+                } else {
+                    lighting.insert("layers".into(), value);
+                }
+            }
             "pointer.dpi" => {
                 let dpi: Dpi = value
                     .try_into()

@@ -59,7 +59,7 @@ impl App {
                     setting,
                 );
                 if let Err(error) = result {
-                    self.say(error, true);
+                    self.rejected_edit = Some(error);
                 } else {
                     self.app_scope.edit = None;
                     self.push();
@@ -89,7 +89,7 @@ impl App {
                 self.submit_scoped(id, status, edit.edited, edit.touched, edit.accepted);
             }
             Err(error) => {
-                self.say(error, true);
+                self.rejected_edit = Some(error);
                 self.app_scope.edit = Some(edit);
             }
         }
@@ -130,7 +130,10 @@ impl App {
             )
         };
         match result {
-            Ok(()) => self.app_scope.edit = None,
+            Ok(()) => {
+                self.app_scope.edit = None;
+                self.rejected_edit = None;
+            }
             Err(EditError::NeedsEverywhere(setting, device, suggestion)) => {
                 let suggested = suggestion
                     .or_else(|| apps::restoration_suggestion(setting, status))
@@ -149,13 +152,12 @@ impl App {
                         },
                     });
                 } else {
-                    self.say(
+                    self.rejected_edit = Some(
                         EditError::NeedsEverywhere(setting, device, None).to_string(),
-                        true,
                     );
                 }
             }
-            Err(error) => self.say(error.to_string(), true),
+            Err(error) => self.rejected_edit = Some(error.to_string()),
         }
     }
 }

@@ -309,33 +309,6 @@ impl App {
         }
     }
 
-    fn banners(&mut self, ui: &mut Ui) {
-        if !self.app_scope.warnings.is_empty() {
-            info_note(ui, Severity::Warning, &self.app_scope.warnings.join("\n"));
-        }
-        if self.save_error().is_none() {
-            if let Some((message, bad, _)) = &self.notice {
-                if *bad {
-                    if info_bar(ui, Severity::Error, message, None).dismissed {
-                        self.notice = None;
-                    }
-                } else {
-                    ui.weak(message);
-                }
-            }
-        }
-        if let Some(problem) = &self.settings_problem {
-            info_note(ui, Severity::Warning, problem);
-        }
-        if let Some(updates) = &mut self.updates {
-            updates.banner(ui);
-        }
-        if let Some(warning) = self.sound.status().output_warning {
-            info_note(ui, Severity::Warning, warning);
-        }
-        #[cfg(windows)]
-        self.startup_notice(ui);
-    }
 
     fn in_tray(&self) -> bool {
         #[cfg(windows)]
@@ -356,14 +329,15 @@ impl App {
         }
         if let Some(verified) = verified {
             let profile_saved = if self.list[self.current] == self.saved {
-                self.store.save(&self.saved).is_ok()
+                self.save_profile_at(self.current)
             } else {
                 self.commit();
                 self.list[self.current] == self.saved
             };
-            let saved = profile_saved
-                && self.settings_problem.is_none()
-                && self.store.save_settings(&self.settings).is_ok();
+            let saved = profile_saved && self.settings_problem.is_none() && {
+                self.keep_settings();
+                self.settings_save_error.is_none()
+            };
             if let Some(updates) = &mut self.updates {
                 updates.queue_install(
                     verified,
@@ -386,9 +360,11 @@ impl App {
             if i == self.current {
                 self.changed_at = Some(Instant::now());
                 self.push();
-            } else if let Err(e) = self.store.save(&self.list[i]) {
-                self.say(format!("Not saved. {e}"), true);
+            } else {
+                self.save_profile_at(i);
             }
         }
     }
 }
+#[cfg(test)]
+mod tests;

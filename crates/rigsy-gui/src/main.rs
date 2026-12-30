@@ -23,7 +23,7 @@ mod windows;
 mod windows_ui;
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     path::PathBuf,
     sync::{mpsc, Arc, Mutex},
     thread,
@@ -293,6 +293,9 @@ struct App {
     redo: Vec<Profile>,
     changed_at: Option<Instant>,
     problem: Option<String>,
+    rejected_edit: Option<String>,
+    save_errors: BTreeMap<String, String>,
+    settings_save_error: Option<String>,
     notice: Option<(String, bool, Instant)>,
     view: View,
     open_page: Option<String>,
