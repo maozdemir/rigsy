@@ -95,10 +95,10 @@ PID `0FCC` uses collection `FF13/0001`. The 62-byte output report starts with
 `66`. Queries `82`, `84`, `85`, `86` and `8F` read link, sidetone,
 auto-off, mute and colour, respectively. The answer repeats the command and
 carries the value at byte 2. Colour 0 is black and colour 2 is black and red.
-Rigsy asks until a colour answer arrives. Query `88` reads the sidetone volume.
-Battery requests `89` and `8A` go
-out in that order. The percentage on `89` is interpreted from byte 4 as on
-earlier units. Charging changes can arrive as notifications.
+Colour `FF` means no answer, so Rigsy keeps asking. Battery requests `89`
+and `8A` go out in that order. The percentage on `89` is interpreted from
+byte 4 as on earlier units. Charging changes can arrive as notifications.
+Only PIDs `05B7` and `0C9D` use `88` to read and `05` to set sidetone volume.
 
 ### Cloud Stinger 3 Wireless
 

@@ -15,12 +15,15 @@ fn cloud_iii_s_tells_its_shell_colour() {
 #[test]
 fn cloud_iii_wireless_reads_colour_on_the_audio_collection() {
     let model = crate::catalog::by_usb(0x03f0, 0x0fcc).expect("Cloud III Wireless PID");
-    assert_eq!(model.protocol, Protocol::CloudIII);
     assert_eq!(model.ifaces[0].usage_page, Some(0xff13));
     let ask = ask_colour(model.protocol);
     assert_eq!(&ask[0].bytes[..3], &[0x66, 0x8f, 0]);
     assert_eq!(decode(model.protocol, &[0x66, 0x8f, 2]), [Reading::Colour(2)]);
     assert_eq!(decode(model.protocol, &[0x66, 0x8f, 1]), [Reading::Colour(255)]);
+    for pid in [0x05b7, 0x0c9d, 0x0fcc] {
+        let p = crate::catalog::by_usb(0x03f0, pid).unwrap().protocol;
+        assert!(decode(p, &[0x66, 0x8f, 0xff]).is_empty());
+    }
 }
 
 #[test]

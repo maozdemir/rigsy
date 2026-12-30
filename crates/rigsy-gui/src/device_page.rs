@@ -139,7 +139,7 @@ impl App {
 
         if d.model.has_live_pointer() {
             ui.label(soft("Battery and DPI tested on real hardware"));
-        } else if !d.model.tested {
+        } else if d.model.hardware_untested() {
             ui.label(soft("Not tested on real hardware"));
         }
         if d.model.has_logitech_battery() && !d.simulated && self.running.ghub() {
