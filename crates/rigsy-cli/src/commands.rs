@@ -306,85 +306,33 @@ pub(super) fn headset_cmd(m: &Manager, a: HeadsetArgs) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn run(m: Manager, store: &Store, follow: bool, demo: bool) -> Result<()> {
-    #[cfg(windows)]
-    let stop = console::install()?;
-    #[cfg(not(windows))]
-    let flag = Arc::new(AtomicBool::new(false));
-    #[cfg(not(windows))]
-    let stop = {
-        let signal = flag.clone();
-        ctrlc::set_handler(move || signal.store(true, Ordering::Release))?;
-        flag.as_ref()
-    };
-    let sound = Engine::start(demo);
-    let result = run_profiles(&m, store, follow, &sound, stop);
-    sound.request_stop();
-    thread::scope(|scope| {
-        scope.spawn(move || drop(m));
-        drop(sound);
-        #[cfg(windows)]
-        console::finish();
-    });
-    result
-}
+mod follow;
+pub(crate) use follow::run;
 
-fn run_profiles(m: &Manager, store: &Store, follow: bool, sound: &Engine, stop: &AtomicBool) -> Result<()> {
-    // Returning on a closed pipe lets run finish restoring the output.
-    macro_rules! report {
-        ($($t:tt)*) => {
-            if writeln!(std::io::stdout(), $($t)*).is_err() {
-                return Ok(());
-            }
-        };
+pub(super) fn list_apps(store: &Store) -> Result<()> {
+    use rigsy_core::apps::{own_value, Scope, Setting};
+
+    let profile = active(store)?;
+    if profile.app_settings.is_empty() {
+        say!("No app settings in {}.", profile.name);
     }
-    let watcher = autoswitch::Watcher;
-    let mut sound_state = engine::State::Off;
-    let mut mic_waiting = false;
-    let mut rejected_settings = Vec::new();
-    let mut output_warning = None;
-    let mut showing: Option<Profile> = None;
-    while !stop.load(Ordering::Acquire) {
-        // Reading from disk each round picks up edits made in the app.
-        let mut want = active(store)?;
-        if follow || store.settings().follow_apps {
-            let (all, _) = store.load_all();
-            if let Some(p) = autoswitch::choose(&all, &watcher.running()) {
-                want = p.clone();
+    for app in &profile.app_settings {
+        let status = if app.enabled { "On" } else { "Off" };
+        say!("{} ({status}) [{}]", app.name, app.exe_names.join(", "));
+        let scope = Scope::App(app.name.clone());
+        for (device, settings) in &app.devices {
+            for (name, value) in settings {
+                if let Some(&setting) = Setting::DEVICE_SETTINGS.iter().find(|s| s.key() == name) {
+                    let shown = own_value(&profile, &scope, device, setting).flatten()
+                        .map_or_else(|| "Unset".to_string(), |value| value.to_string());
+                    say!("  {device}  {} = {shown}", setting.label());
+                } else if !name.starts_with('@') {
+                    say!("  {device}  {name} = {value}");
+                }
             }
         }
-        if showing.as_ref() != Some(&want) {
-            if showing.as_ref().map(|p| &p.name) != Some(&want.name) {
-                report!("Applying {}.", want.name);
-            }
-            m.apply(&want);
-            sound.apply(&want);
-            showing = Some(want);
-        }
-        let status = sound.status();
-        if status.state != sound_state {
-            report!("Sound engine: {}", status.state);
-            sound_state = status.state;
-        }
-        if status.mic_waiting && !mic_waiting {
-            report!("Mic clean-up is waiting for the headset microphone.");
-        }
-        mic_waiting = status.mic_waiting;
-        for setting in &status.rejected_settings {
-            if !rejected_settings.contains(setting) {
-                report!("{setting}");
-            }
-        }
-        rejected_settings = status.rejected_settings;
-        if let Some(warning) = status.output_warning.filter(|warning| Some(*warning) != output_warning) {
-            report!("{warning}");
-        }
-        output_warning = status.output_warning;
-        for _ in 0..20 {
-            if stop.load(Ordering::Acquire) {
-                break;
-            }
-            thread::sleep(Duration::from_millis(100));
+        if let Some(Some(macros)) = own_value(&profile, &scope, "", Setting::Macros) {
+            say!("  Macros = {macros}");
         }
     }
     Ok(())

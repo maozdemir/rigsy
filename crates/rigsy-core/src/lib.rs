@@ -12,6 +12,7 @@ extern crate self as windows_core;
 #[cfg(windows)]
 use windows::core::{Interface, IUnknown, IUnknownImpl, RuntimeName, GUID};
 
+pub mod apps;
 pub mod autoswitch;
 pub mod catalog;
 pub mod color;

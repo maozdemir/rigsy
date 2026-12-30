@@ -54,6 +54,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// List apps and their own settings in the active profile.
+    Apps,
     /// List connected devices.
     List,
     /// List every supported model and what works on it.
@@ -217,6 +219,7 @@ fn main() -> Result<()> {
         m
     };
     match cli.command {
+        Command::Apps => list_apps(&open_store()?)?,
         Command::List => list(&connect()),
         Command::Models => models(),
         Command::Battery => battery(&connect()),

@@ -196,6 +196,9 @@ pub fn read_profile(path: &Path) -> Result<Profile, StoreError> {
         fs::read_to_string(path).map_err(|source| StoreError::Io { path: path.into(), source })?;
     let invalid = |reason: String| StoreError::Invalid { path: path.into(), reason };
     let mut p: Profile = toml::from_str(&text).map_err(|e| invalid(e.message().into()))?;
+    let raw: toml::Table = toml::from_str(&text).map_err(|e| invalid(e.message().into()))?;
+    let known = toml::Table::try_from(&p).map_err(|e| invalid(e.to_string()))?;
+    p.extra = preservation::unknown(raw, &known);
     let headset_gains = p.devices.values_mut()
         .filter_map(|d| d.headset.as_mut()?.equalizer.as_mut())
         .flatten();
@@ -212,11 +215,17 @@ pub fn read_profile(path: &Path) -> Result<Profile, StoreError> {
 pub fn save_profile(path: &Path, p: &Profile) -> Result<(), StoreError> {
     p.validate().map_err(StoreError::Refused)?;
     match path.symlink_metadata() {
-        Ok(_) => { read_profile(path)?; }
+        Ok(_) if read_profile(path)? == *p => return Ok(()),
+        Ok(_) => {}
         Err(source) if source.kind() == io::ErrorKind::NotFound => {}
         Err(source) => return Err(StoreError::Io { path: path.into(), source }),
     }
-    write(path, p)
+    if p.extra.is_empty() {
+        return write(path, p);
+    }
+    let mut known = toml::Table::try_from(p).map_err(|e| StoreError::Refused(e.to_string()))?;
+    preservation::keep(&mut known, &p.extra);
+    write(path, &known)
 }
 
 /// Writes next to the target and renames, so a crash cannot leave half a file.

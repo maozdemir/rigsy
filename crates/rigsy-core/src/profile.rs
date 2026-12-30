@@ -287,6 +287,12 @@ pub struct Profile {
     pub devices: BTreeMap<String, DeviceConfig>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub macros: Vec<Macro>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub app_settings: Vec<crate::apps::App>,
+    /// Fields from newer profile formats, carried through edits and exports.
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub extra: toml::Table,
 }
 
 impl Profile {
@@ -299,6 +305,11 @@ impl Profile {
         if slug(&self.name).is_empty() {
             return Err("A profile needs a name with at least one letter or digit.".into());
         }
+        self.validate_settings()?;
+        crate::apps::validate(self)
+    }
+
+    pub(crate) fn validate_settings(&self) -> Result<(), String> {
         for (id, d) in &self.devices {
             if let Some(sound) = &d.sound {
                 sound.validate().map_err(|e| format!("{id}: {e}"))?;
@@ -382,5 +393,6 @@ fn slug(name: &str) -> String {
     out.trim_end_matches('-').to_string()
 }
 
+mod preservation;
 mod store;
 pub use store::{read_profile, save_profile, write, Store, StoreError};
